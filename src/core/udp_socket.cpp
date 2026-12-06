@@ -192,6 +192,15 @@ long UdpSocket::receive(char* buf, std::size_t cap, std::string* from_ip, int ti
     return static_cast<long>(n);
 }
 
+std::string host_name() {
+    ensure_winsock();
+    char buf[256] = {};
+    if (gethostname(buf, sizeof buf - 1) != 0) return {};
+    std::string s = buf;
+    if (const auto dot = s.find('.'); dot != std::string::npos) s.resize(dot);
+    return s;
+}
+
 std::string local_ipv4_address() {
     ensure_winsock();
 #ifdef _WIN32

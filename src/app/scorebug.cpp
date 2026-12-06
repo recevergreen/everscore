@@ -152,19 +152,20 @@ void Scorebug::strip(const std::string& name, float x, float y, float w, float h
     SDL_RenderTexture(renderer_, tex, &src, &d);
 }
 
-void Scorebug::logo(const std::string& url, float x, float y, float w, float h) {
-    if (url.empty()) return;
+bool Scorebug::logo(const std::string& url, float x, float y, float w, float h, float opacity) {
+    if (url.empty()) return false;
     SDL_Texture* tex = texture(url_to_path(url));
-    if (!tex) return;
+    if (!tex) return false;
     float tw = 0, th = 0;
     SDL_GetTextureSize(tex, &tw, &th);
-    if (tw <= 0 || th <= 0) return;
+    if (tw <= 0 || th <= 0) return false;
     // PreserveAspectFit, centered.
     const float s = std::min(w / tw, h / th);
     const float fw = tw * s, fh = th * s;
     const SDL_FRect d = map(x + (w - fw) / 2, y + (h - fh) / 2, fw, fh);
-    SDL_SetTextureAlphaModFloat(tex, 0.5f);
+    SDL_SetTextureAlphaModFloat(tex, opacity);
     SDL_RenderTexture(renderer_, tex, nullptr, &d);
+    return true;
 }
 
 void Scorebug::rect(float x, float y, float w, float h, const std::string& color, float opacity) {
@@ -287,7 +288,7 @@ void Scorebug::draw(const SDL_FRect& dst, const core::Scoreboard& g, const core:
     SDL_RenderFillRect(renderer_, &dst);
 
     static const char* kBackgrounds[] = {"media/volleyballbg.png", "media/basketballbg.png", "media/wrestlingbg.png"};
-    image(kBackgrounds[std::clamp(s.background, 0, 2)], 0, 0, kDesignWidth, kDesignHeight);
+    image(kBackgrounds[s.background_art()], 0, 0, kDesignWidth, kDesignHeight);
 
     logo(s.home_logo, 38, 29, 1051, 319);
     logo(s.opponent_logo, 38, 363, 1048, 324);
@@ -330,15 +331,19 @@ void Scorebug::draw(const SDL_FRect& dst, const core::Scoreboard& g, const core:
         strip("secondTens", 1487, 762, 189, 248, (seconds / 10) % 10);
         strip("secondOnes", 1674, 761, 193, 235, seconds % 10);
     }
-    if (s.shot_clock) {
+    if (s.shows_shot_clock()) {
         strip("shotTens", 524, 763, 185, 240, (g.shot / 10) % 10);
         strip("shotOnes", 712, 767, 176, 236, g.shot % 10);
     }
 
-    if (!s.show_fouls) image("media/coverfouls.png", 1695, 0, 225, 687);
-    if (!s.shot_clock) image(s.logo ? "media/uenlogo.png" : "media/speedykick.png", 491, 720, 423, 322);
+    if (!s.shows_fouls()) image("media/coverfouls.png", 1695, 0, 225, 687);
+    if (!s.shows_shot_clock()) {
+        // The Geoduck, unless a custom logo is on and its image loads.
+        const bool custom = s.custom_logo && logo(s.custom_logo_file, 491, 720, 423, 322, 1.0f);
+        if (!custom) image("media/speedykick.png", 491, 720, 423, 322);
+    }
 
-    const bool wrestling = s.background == 2;
+    const bool wrestling = s.wrestling();
     const bool heavy = core::is_heavyweight(s.weight_class);
     if (wrestling) {
         image("media/wrestlingclockcover.png", 1010, 720, 858, 320);

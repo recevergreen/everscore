@@ -8,6 +8,7 @@ namespace es::core {
 namespace {
 constexpr double kClockInterval = 0.1;
 constexpr double kConnectionTimeout = 3.0;
+constexpr double kSenderTimeout = 5.0;
 constexpr int kClockMax = 59999;  // 99:59.9
 }  // namespace
 
@@ -37,27 +38,44 @@ bool Session::on_serial(const BasketballState& console) {
     const Json state = serial_state_json(console);
     const Scoreboard before = board_;
     apply_update(board_, decode_update(state), /*automatic=*/true);
-    if (send_out_) send_out_(stamper_.finish(state));
+    if (send_out_) send_out_(stamper_.finish(stamp_source(state)));
     return !(board_ == before);
 }
 
 bool Session::on_udp(const std::string& payload, const std::string& from_ip, double now) {
     if (manual_ || send_) return false;
-    if (!settings_->source_ip.empty() && from_ip != settings_->source_ip) return false;
     const auto packet = Json::parse(payload);
     if (!packet || !packet->is_object()) {
         std::fprintf(stderr, "received invalid JSON packet, ignoring\n");
         return false;
     }
+    // Every everscore heard goes in the picker, followed or not.
+    bool list_changed = note_sender(from_ip, *packet, now);
+
+    // Which sender to show.
+    if (!settings_->source_ip.empty()) {
+        if (from_ip != settings_->source_ip) return list_changed;
+    } else {
+        const auto cur = senders_.find(auto_source_);
+        if (auto_source_.empty() || cur == senders_.end() || now - cur->second.last_seen > kSenderTimeout) {
+            if (auto_source_ != from_ip) {
+                auto_source_ = from_ip;
+                std::printf("following sender at %s\n", from_ip.c_str());
+                list_changed = true;
+            }
+        }
+        if (from_ip != auto_source_) return list_changed;
+    }
+
     switch (sequence_.check(from_ip, *packet)) {
-        case SequenceFilter::Verdict::Stale: return false;
+        case SequenceFilter::Verdict::Stale: return list_changed;
         case SequenceFilter::Verdict::AcceptNewSession:
             std::printf("established session with sender at %s\n", from_ip.c_str());
             break;
         case SequenceFilter::Verdict::Accept: break;
     }
 
-    bool changed = !connected_;
+    bool changed = list_changed || !connected_;
     connected_ = true;
     last_packet_ = now;
 
@@ -83,6 +101,15 @@ bool Session::on_udp(const std::string& payload, const std::string& from_ip, dou
 
 bool Session::tick(double now) {
     bool changed = false;
+    for (auto it = senders_.begin(); it != senders_.end();) {
+        if (now - it->second.last_seen > kSenderTimeout) {
+            if (it->first == auto_source_) auto_source_.clear();
+            it = senders_.erase(it);
+            changed = true;
+        } else {
+            ++it;
+        }
+    }
     if (connected_ && now - last_packet_ > kConnectionTimeout) {
         connected_ = false;
         changed = true;
@@ -112,6 +139,7 @@ double Session::next_tick(double now) const {
     if (board_.clock_running && manual_)
         next = next_clock_tick_ > 0 ? next_clock_tick_ : now + kClockInterval;
     if (connected_) next = std::min(next, last_packet_ + kConnectionTimeout + 0.01);
+    for (const auto& [ip, snd] : senders_) next = std::min(next, snd.last_seen + kSenderTimeout + 0.01);
     return next;
 }
 
@@ -167,7 +195,50 @@ void Session::send_manual_update() {
     if (!manual_ || !send_ || !send_out_) return;
     const ManualState m =
         board_.manual_state(settings_->home_name, settings_->opponent_name, settings_->weight_class);
-    send_out_(stamper_.finish(manual_state_json(m)));
+    send_out_(stamper_.finish(stamp_source(manual_state_json(m))));
+}
+
+Json Session::stamp_source(Json state) const {
+    if (!sender_name_.empty()) state.set("sender", sender_name_);
+    return state;
+}
+
+bool Session::note_sender(const std::string& ip, const Json& packet, double now) {
+    // Only everscore packets: they always carry a score.
+    if (!packet.find("home_score") && !packet.find("seq")) return false;
+    auto [it, added] = senders_.try_emplace(ip);
+    RemoteSender& snd = it->second;
+    if (added) {
+        snd.ip = ip;
+        snd.first_seen = now;
+    }
+    snd.last_seen = now;
+    bool changed = added;
+    if (const Json* n = packet.find("sender"); n && n->is_string() && n->as_string() != snd.name) {
+        snd.name = n->as_string();
+        changed = true;
+    }
+    const Json* h = packet.find("home_name");
+    const Json* a = packet.find("opponent_name");
+    if (h && a && h->is_string() && a->is_string()) {
+        std::string teams = h->as_string() + " vs " + a->as_string();
+        if (teams != snd.teams) {
+            snd.teams = std::move(teams);
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+std::vector<Session::RemoteSender> Session::senders() const {
+    std::vector<RemoteSender> out;
+    for (const auto& [ip, snd] : senders_) out.push_back(snd);
+    std::sort(out.begin(), out.end(), [](const RemoteSender& a, const RemoteSender& b) { return a.first_seen < b.first_seen; });
+    return out;
+}
+
+const std::string& Session::following() const {
+    return settings_->source_ip.empty() ? auto_source_ : settings_->source_ip;
 }
 
 bool Session::take_settings_dirty() {

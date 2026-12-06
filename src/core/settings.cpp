@@ -21,7 +21,6 @@ namespace {
 
 struct StringField { const char* key; std::string AppSettings::*member; };
 struct BoolField { const char* key; bool AppSettings::*member; };
-struct IntField { const char* key; int AppSettings::*member; };
 
 constexpr StringField kStrings[] = {
     {"homeColor", &AppSettings::home_color},
@@ -33,17 +32,25 @@ constexpr StringField kStrings[] = {
     {"fontFamily", &AppSettings::font_family},
     {"weightClass", &AppSettings::weight_class},
     {"sourceIp", &AppSettings::source_ip},
+    {"customLogoFile", &AppSettings::custom_logo_file},
 };
 constexpr BoolField kBools[] = {
-    {"shotClock", &AppSettings::shot_clock},
-    {"showFouls", &AppSettings::show_fouls},
-    {"logo", &AppSettings::logo},
+    {"customLogo", &AppSettings::custom_logo},
     {"localNames", &AppSettings::local_names},
     {"manualMode", &AppSettings::manual_mode},
     {"sendMode", &AppSettings::send_mode},
 };
-constexpr IntField kInts[] = {
-    {"background", &AppSettings::background},
+// Read only, from older settings: the artwork index (0 volleyball,
+// 1 basketball, 2 wrestling), the fouls switch, and the logo switch (on meant
+// the UEN logo, which became the custom logo).
+constexpr const char* kLegacyKeys[] = {"background", "showFouls", "logo"};
+
+struct PresetField { const char* key; std::string Preset::*member; };
+constexpr PresetField kPresetFields[] = {
+    {"homeName", &Preset::home_name},         {"homeColor", &Preset::home_color},
+    {"homeLogo", &Preset::home_logo},         {"opponentName", &Preset::opponent_name},
+    {"opponentColor", &Preset::opponent_color}, {"opponentLogo", &Preset::opponent_logo},
+    {"fontFamily", &Preset::font_family},
 };
 
 std::optional<bool> loose_bool(const Json& v) {
@@ -71,11 +78,87 @@ std::optional<std::string> loose_string(const Json& v) {
 
 }  // namespace
 
+const char* sport_key(Sport s) {
+    switch (s) {
+        case Sport::Soccer: return "soccer";
+        case Sport::Volleyball: return "volleyball";
+        case Sport::Basketball: return "basketball";
+        case Sport::Wrestling: return "wrestling";
+    }
+    return "basketball";
+}
+
+const char* sport_label(Sport s) {
+    switch (s) {
+        case Sport::Soccer: return "Soccer";
+        case Sport::Volleyball: return "Volleyball";
+        case Sport::Basketball: return "Basketball";
+        case Sport::Wrestling: return "Wrestling";
+    }
+    return "Basketball";
+}
+
+std::optional<Sport> sport_from_key(std::string_view key) {
+    for (Sport s : {Sport::Soccer, Sport::Volleyball, Sport::Basketball, Sport::Wrestling})
+        if (key == sport_key(s)) return s;
+    return std::nullopt;
+}
+
+int AppSettings::background_art() const {
+    switch (sport) {
+        case Sport::Soccer:
+        case Sport::Volleyball: return 0;
+        case Sport::Basketball: return 1;
+        case Sport::Wrestling: return 2;
+    }
+    return 1;
+}
+
+Preset AppSettings::current_preset() const {
+    return {home_name, home_color, home_logo, opponent_name, opponent_color, opponent_logo, font_family};
+}
+
+void AppSettings::apply_preset(const Preset& p) {
+    home_name = p.home_name;
+    home_color = p.home_color;
+    home_logo = p.home_logo;
+    opponent_name = p.opponent_name;
+    opponent_color = p.opponent_color;
+    opponent_logo = p.opponent_logo;
+    font_family = p.font_family;
+}
+
+std::size_t AppSettings::save_preset() {
+    const Preset p = current_preset();
+    for (std::size_t i = 0; i < presets.size(); ++i) {
+        if (presets[i].label() == p.label()) {
+            presets[i] = p;
+            return i;
+        }
+    }
+    presets.push_back(p);
+    return presets.size() - 1;
+}
+
+int AppSettings::matching_preset() const {
+    const Preset p = current_preset();
+    for (std::size_t i = 0; i < presets.size(); ++i)
+        if (presets[i] == p) return static_cast<int>(i);
+    return -1;
+}
+
 Json AppSettings::to_json() const {
     Json j = Json::object();
     for (const auto& f : kStrings) j.set(f.key, this->*f.member);
     for (const auto& f : kBools) j.set(f.key, this->*f.member);
-    for (const auto& f : kInts) j.set(f.key, this->*f.member);
+    j.set("sport", sport_key(sport));
+    Json list = Json::array();
+    for (const Preset& p : presets) {
+        Json o = Json::object();
+        for (const auto& f : kPresetFields) o.set(f.key, p.*f.member);
+        list.push_back(std::move(o));
+    }
+    j.set("presets", std::move(list));
     return j;
 }
 
@@ -88,10 +171,32 @@ AppSettings AppSettings::from_json(const Json& j) {
     for (const auto& f : kBools)
         if (const Json* v = j.find(f.key))
             if (auto x = loose_bool(*v)) s.*f.member = *x;
-    for (const auto& f : kInts)
-        if (const Json* v = j.find(f.key))
-            if (auto x = loose_int(*v)) s.*f.member = *x;
-    if (s.background < 0 || s.background > 2) s.background = 1;
+    const Json* sport = j.find("sport");
+    if (sport && sport->is_string() && sport_from_key(sport->as_string())) {
+        s.sport = *sport_from_key(sport->as_string());
+    } else {
+        // Older settings: the artwork index, with the fouls switch off on
+        // the non-wrestling artwork meaning soccer.
+        int art = 1;
+        if (const Json* v = j.find("background"))
+            if (auto x = loose_int(*v); x && *x >= 0 && *x <= 2) art = *x;
+        bool fouls = true;
+        if (const Json* v = j.find("showFouls"))
+            if (auto x = loose_bool(*v)) fouls = *x;
+        s.sport = art == 2 ? Sport::Wrestling : !fouls ? Sport::Soccer : art == 0 ? Sport::Volleyball : Sport::Basketball;
+    }
+    if (!j.find("customLogo"))
+        if (const Json* v = j.find("logo"))
+            if (auto x = loose_bool(*v)) s.custom_logo = *x;
+    if (const Json* list = j.find("presets"); list && list->is_array()) {
+        for (const Json& item : list->items()) {
+            if (!item.is_object()) continue;
+            Preset p;
+            for (const auto& f : kPresetFields)
+                if (const Json* v = item.find(f.key); v && v->is_string()) p.*f.member = v->as_string();
+            s.presets.push_back(std::move(p));
+        }
+    }
     return s;
 }
 
@@ -115,7 +220,7 @@ template <typename F>
 void for_each_key(F&& f) {
     for (const auto& x : kStrings) f(x.key);
     for (const auto& x : kBools) f(x.key);
-    for (const auto& x : kInts) f(x.key);
+    for (const char* k : kLegacyKeys) f(k);
 }
 
 }  // namespace

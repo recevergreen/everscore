@@ -42,7 +42,9 @@ private:
     SDL_Texture* texture(const std::string& path);
     void image(const std::string& path, float x, float y, float w, float h, float opacity = 1.0f);
     void strip(const std::string& name, float x, float y, float w, float h, int frame, float opacity = 1.0f);
-    void logo(const std::string& url, float x, float y, float w, float h);
+    // Draws an image file aspect-fit and centered in the box; false if it
+    // couldn't be loaded.
+    bool logo(const std::string& url, float x, float y, float w, float h, float opacity = 0.5f);
     void rect(float x, float y, float w, float h, const std::string& color, float opacity);
     void name(std::vector<NameBlock>& cache, const std::string& text, const std::string& family, float x, float y, float w,
               float h);

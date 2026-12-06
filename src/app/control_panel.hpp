@@ -25,6 +25,7 @@ public:
         PickAwayColor,
         PickHomeLogo,
         PickAwayLogo,
+        PickCustomLogo,
         PickFont,
         ClearGraphics,
         SettingsChanged,  // something the score bug shows changed

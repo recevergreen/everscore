@@ -139,7 +139,7 @@ void ControlPanel::stepper(ui::Ui& ui, const std::string& id, const Rect& box, c
 
 void ControlPanel::main_page(ui::Ui& ui, float x0, float y, core::Session& s, core::AppSettings& st,
                              const Status& status, std::vector<Action>& out) {
-    const bool wrestling = st.background == 2;
+    const bool wrestling = st.wrestling();
     const float lx = x0 + 16, rx = x0 + 211;
 
     // ---- Network | Project --------------------------------------------------
@@ -154,11 +154,36 @@ void ControlPanel::main_page(ui::Ui& ui, float x0, float y, core::Session& s, co
             ui.p().rect(dot, s.connected() ? core::Rgba{0x00, 0xE6, 0x76, 255} : core::Rgba{0xFF, 0x17, 0x44, 255}, 5);
             ui.tooltip("udp-dot", dot, s.connected() ? "UDP Connected" : "UDP Disconnected (No data received)");
         }
+        // With more than one everscore on the network, a picker sits beside
+        // the field; otherwise the box looks exactly as it always has.
+        const auto senders = s.senders();
+        const bool several = senders.size() > 1;
         ui::Ui::FieldOpts o;
-        o.placeholder = "Empty = Auto";
-        if (ui.text_field("source-ip", {lx + 10, y + 57, 159, 30}, source_ip_, o) == ui::Ui::FieldEvent::Finished) {
+        o.placeholder = several && !s.following().empty() ? "Auto: " + s.following() : "Empty = Auto";
+        const float fw = several ? 159 - 34 : 159;
+        if (ui.text_field("source-ip", {lx + 10, y + 57, fw, 30}, source_ip_, o) == ui::Ui::FieldEvent::Finished) {
             st.source_ip = source_ip_;
             out.push_back(Action::SettingsChanged);
+        }
+        if (several) {
+            std::vector<std::string> items{"Automatic (first heard)"};
+            int current = 0;
+            for (std::size_t i = 0; i < senders.size(); ++i) {
+                const auto& snd = senders[i];
+                std::string label = snd.name.empty() ? snd.ip : snd.name + "  " + snd.ip;
+                if (!snd.teams.empty()) label += "  \xc2\xb7  " + snd.teams;  // ·
+                items.push_back(label);
+                if (!st.source_ip.empty() && st.source_ip == snd.ip) current = static_cast<int>(i) + 1;
+            }
+            const float popup_w = 300;
+            const int pick = ui.dropdown_button("source-pick", {lx + 10 + fw + 4, y + 57, 30, 30},
+                                                {lx + 10, y + 57, popup_w, 30}, items, current, 14);
+            if (pick >= 0) {
+                source_ip_ = pick == 0 ? std::string() : senders[static_cast<std::size_t>(pick - 1)].ip;
+                st.source_ip = source_ip_;
+                ui.clear_focus();
+                out.push_back(Action::SettingsChanged);
+            }
         }
     }
 
@@ -248,9 +273,10 @@ void ControlPanel::main_page(ui::Ui& ui, float x0, float y, core::Session& s, co
     std::vector<Cell> cells;
     cells.push_back({wrestling ? "Home Match Score" : "Home Score", 0});
     cells.push_back({wrestling ? "Away Match Score" : "Away Score", 1});
-    if (st.show_fouls) {
-        const char* hf = st.background == 0 ? "Home Sets" : wrestling ? "Home Team Score" : "Home Fouls";
-        const char* af = st.background == 0 ? "Away Sets" : wrestling ? "Away Team Score" : "Away Fouls";
+    if (st.shows_fouls()) {
+        const bool sets = st.sport == core::Sport::Volleyball;
+        const char* hf = sets ? "Home Sets" : wrestling ? "Home Team Score" : "Home Fouls";
+        const char* af = sets ? "Away Sets" : wrestling ? "Away Team Score" : "Away Fouls";
         cells.push_back({hf, 2});
         cells.push_back({af, 3});
     }
@@ -279,15 +305,61 @@ void ControlPanel::main_page(ui::Ui& ui, float x0, float y, core::Session& s, co
 void ControlPanel::settings_page(ui::Ui& ui, float x0, float y, core::Session& s, core::AppSettings& st,
                                  std::vector<Action>& out) {
     const float lx = x0 + 16;
+    constexpr float kWidth = 373;
+
+    // ---- Sport mode: four toggle buttons ---------------------------------
+    const core::Sport sports[] = {core::Sport::Soccer, core::Sport::Volleyball, core::Sport::Basketball,
+                                  core::Sport::Wrestling};
+    const float bw = (kWidth - 3 * 8) / 4;
+    for (int i = 0; i < 4; ++i) {
+        ui::Ui::ButtonOpts o;
+        o.checked = st.sport == sports[i];
+        if (ui.button(std::string("sport-") + core::sport_key(sports[i]), {lx + i * (bw + 8), y, bw, 32},
+                      core::sport_label(sports[i]), o) &&
+            st.sport != sports[i]) {
+            st.sport = sports[i];
+            out.push_back(Action::SettingsChanged);
+        }
+    }
+    y += 32 + 12;
+
+    // ---- Presets: pick | Save | Delete --------------------------------------
+    // A preset is both teams' names, colors and logos plus the name font,
+    // labelled by matchup. The dropdown shows the preset the current look
+    // matches, if any.
+    const int match = st.matching_preset();
+    const float save_w = ui.text_width("Save", 14, 700) + 16;
+    const float del_w = ui.text_width("Delete", 14, 700) + 16;
+    const float combo_w = kWidth - save_w - del_w - 16;
+    std::vector<std::string> labels;
+    for (const core::Preset& pr : st.presets) labels.push_back(pr.label());
+    const int chosen = ui.combo("preset", {lx, y, combo_w, 32}, labels, match, 14,
+                                st.presets.empty() ? "No presets saved" : "Choose a preset", 32);
+    if (chosen >= 0 && chosen < static_cast<int>(st.presets.size())) {
+        st.apply_preset(st.presets[static_cast<std::size_t>(chosen)]);
+        s.send_manual_update();  // receivers show the names
+        out.push_back(Action::SettingsChanged);
+    }
+    if (ui.button("preset-save", {lx + combo_w + 8, y, save_w, 32}, "Save")) {
+        st.save_preset();
+        out.push_back(Action::SettingsChanged);
+    }
+    ui::Ui::ButtonOpts del;
+    del.enabled = match >= 0;
+    if (ui.button("preset-delete", {lx + combo_w + 8 + save_w + 8, y, del_w, 32}, "Delete", del) && match >= 0) {
+        st.presets.erase(st.presets.begin() + match);
+        out.push_back(Action::SettingsChanged);
+    }
+    y += 32 + 12;
+
+    // ---- Colors, logos, names, font -----------------------------------------
     auto select_row = [&](float x, float ry, const std::string& id, const std::string& text, Action act) {
         ui.label(x, ry + 3, text, 18);
         x += ui.text_width(text, 18) + 8;
-        const float bw = ui.text_width("Select", 14, 700) + 16;
-        if (ui.button(id, {x, ry, bw, 32}, "Select")) out.push_back(act);
-        return x + bw;
+        const float w = ui.text_width("Select", 14, 700) + 16;
+        if (ui.button(id, {x, ry, w, 32}, "Select")) out.push_back(act);
+        return x + w;
     };
-
-    // Colors and logos (two rows of two).
     float end = select_row(lx, y, "home-color", "Home Color", Action::PickHomeColor);
     select_row(end + 16, y, "home-logo", "Home Logo", Action::PickHomeLogo);
     y += 32 + 12;
@@ -334,31 +406,18 @@ void ControlPanel::settings_page(ui::Ui& ui, float x0, float y, core::Session& s
     select_row(lx, y, "font", "Team Name Font", Action::PickFont);
     y += 32 + 12;
 
-    // Toggles.
-    auto toggle = [&](const std::string& id, bool& value, const std::string& text) {
-        if (ui.switch_(id, {lx, y, 46, 24}, value)) {
-            value = !value;
-            out.push_back(Action::SettingsChanged);
-        }
-        ui.label(lx + 54, y, text, 18);
-        y += 25 + 12;
-    };
-    toggle("shot-clock", st.shot_clock, "Shot Clock");
-    toggle("show-fouls", st.show_fouls, "Show Fouls/Sets/Team Score");
-    toggle("logo", st.logo, st.logo ? "UEN Logo" : "Mascot Logo");
-
-    // Sport.
-    static const std::vector<std::string> kSports = {"Volleyball", "Basketball", "Wrestling"};
-    ui.label(lx, y + 3, "Sport Mode", 18);
-    const float cx = lx + ui.text_width("Sport Mode", 18) + 8;
-    const int cur = std::clamp(st.background, 0, 2);
-    // Basic ComboBox's implicit width: the shown text plus a fixed 87.9 px of
-    // paddings, spacing and the 40 px indicator (measured from Qt).
-    const float cw = ui.text_width(kSports[static_cast<std::size_t>(cur)], 18) + 87.9f;
-    const int chosen = ui.combo("sport", {cx, y, cw, 32}, kSports, cur, 18);
-    if (chosen >= 0 && chosen != st.background) {
-        st.background = chosen;
+    // ---- Logo ---------------------------------------------------------------
+    // The picture in the shot-clock box (every sport but basketball).
+    if (ui.switch_("custom-logo", {lx, y + 4, 46, 24}, st.custom_logo)) {
+        st.custom_logo = !st.custom_logo;
         out.push_back(Action::SettingsChanged);
+    }
+    const std::string logo_text = st.custom_logo ? "Custom Logo" : "Geoduck Logo";
+    ui.label(lx + 54, y + 3, logo_text, 18);
+    if (st.custom_logo) {
+        const float bx = lx + 54 + ui.text_width(logo_text, 18) + 8;
+        if (ui.button("custom-logo-select", {bx, y, ui.text_width("Select", 14, 700) + 16, 32}, "Select"))
+            out.push_back(Action::PickCustomLogo);
     }
     y += 32 + 12;
 

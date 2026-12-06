@@ -51,6 +51,10 @@ private:
 // Nothing is sent.
 std::string local_ipv4_address();
 
+// This computer's name ("GYM-PC"), without any domain suffix; empty if
+// unavailable.
+std::string host_name();
+
 // The multicast group everscore sends to and listens on, alongside the
 // subnet broadcast. Organization-local scope (239.255/16).
 inline constexpr const char* kEverscoreGroup = "239.255.54.54";

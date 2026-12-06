@@ -2,6 +2,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <string>
@@ -87,9 +88,14 @@ public:
     // Finished on Enter or losing focus (QML editingFinished).
     FieldEvent text_field(const std::string& id, const Rect& r, std::string& text, const FieldOpts& o);
 
-    // Combo box; returns the newly chosen index or -1.
+    // Combo box; returns the newly chosen index or -1. With `current` < 0
+    // the placeholder shows, in the field-placeholder color.
     int combo(const std::string& id, const Rect& r, const std::vector<std::string>& items, int current,
-              float font_size);
+              float font_size, const std::string& placeholder = {}, float item_h = 40);
+    // A square button with a down chevron that opens a list below `anchor`
+    // (popup x, width and the y it hangs from). Returns the chosen index or -1.
+    int dropdown_button(const std::string& id, const Rect& button, const Rect& anchor,
+                        const std::vector<std::string>& items, int current, float font_size);
     // Draws open combo popups last, above everything; call before end_frame.
     void overlays();
 
@@ -114,6 +120,7 @@ private:
     double now_ = 0, last_now_ = 0;
     float mx_ = -1, my_ = -1;
     bool down_ = false, pressed_ = false, released_ = false;
+    float wheel_ = 0;
     bool double_click_ = false;
     std::string active_;      // widget holding the mouse
     std::string focus_;       // text field with keyboard focus
@@ -131,11 +138,23 @@ private:
 
     struct ComboPopup {
         std::string id;
-        Rect anchor;
+        Rect anchor;  // popup spans anchor.x..+w, hanging from anchor.bottom()
         std::vector<std::string> items;
         int current = -1;
         float font_size = 14;
+        float item_h = 40;
+        int scroll = 0;  // first visible row, when the list is taller than the window
+        // Rows that fit between the anchor and the bottom of the window.
+        int visible_rows() const {
+            const int fit = std::max(1, static_cast<int>((kWindowBottom - anchor.bottom() - 2) / item_h));
+            return std::min(static_cast<int>(items.size()), fit);
+        }
+        Rect rect() const {
+            return {anchor.x, anchor.bottom(), anchor.w, static_cast<float>(visible_rows()) * item_h + 2};
+        }
+        static constexpr float kWindowBottom = 536;
     };
+    void chevron(float cx, float cy, bool up, Rgba color, float half_width = 5.5f);
     ComboPopup open_combo_;
     int combo_choice_ = -1;
     std::string combo_choice_id_;

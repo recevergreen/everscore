@@ -22,6 +22,8 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "app/control_panel.hpp"
 #include "app/dialogs.hpp"
@@ -99,6 +101,8 @@ struct Options {
     float shot_scale = 2.0f;
     const char* settings_file = nullptr;
     const char* state_file = nullptr;
+    const char* packets_file = nullptr;     // lines of "ip json", fed as received UDP
+    std::vector<std::pair<float, float>> clicks;  // simulated before the screenshot
     bool manual = false, send = false, settings_page = false;
     bool intro = true;
 };
@@ -114,6 +118,11 @@ Options parse_args(int argc, char** argv) {
         else if (a == "--scale" && has_value) o.shot_scale = static_cast<float>(std::atof(argv[++i]));
         else if (a == "--settings" && has_value) o.settings_file = argv[++i];
         else if (a == "--state" && has_value) o.state_file = argv[++i];
+        else if (a == "--packets" && has_value) o.packets_file = argv[++i];
+        else if (a == "--click" && has_value) {
+            float x = 0, y = 0;
+            if (std::sscanf(argv[++i], "%f,%f", &x, &y) == 2) o.clicks.emplace_back(x, y);
+        }
         else if (a == "--manual") o.manual = true;
         else if (a == "--send") o.send = true;
         else if (a == "--settings-page") o.settings_page = true;
@@ -196,6 +205,7 @@ int main(int argc, char** argv) {
     if (opt.state_file)
         if (auto j = read_json(opt.state_file)) board_from_json(*j, session.board());
     session.take_settings_dirty();  // the switches above are not user edits
+    session.set_sender_name(core::host_name());
 
     // ---- Window -------------------------------------------------------------
     SDL_Window* window = nullptr;
@@ -220,24 +230,40 @@ int main(int argc, char** argv) {
     auto painter = std::make_unique<app::ui::Painter>(renderer, fonts.get());
     auto ui = std::make_unique<app::ui::Ui>(painter.get());
     auto panel = std::make_unique<app::ControlPanel>(renderer, root);
-    if (opt.settings_page) {
-        // Open the settings page by clicking the gear in an offscreen frame.
+    // Screenshot set-up: received packets, then clicks, each click one
+    // press/release pair of offscreen frames.
+    if (opt.packets_file) {
+        std::ifstream in(opt.packets_file);
+        std::string line;
+        double t = 1.0;
+        while (std::getline(in, line)) {
+            const auto sp = line.find(' ');
+            if (sp == std::string::npos) continue;
+            session.on_udp(line.substr(sp + 1), line.substr(0, sp), t);
+            t += 0.01;
+        }
+    }
+    std::vector<std::pair<float, float>> clicks = opt.clicks;
+    if (opt.settings_page) clicks.insert(clicks.begin(), {kBugWidth + 360, 40});
+    for (const auto& [cx, cy] : clicks) {
+        app::ControlPanel::Status st;
         SDL_Event press{};
         press.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
         press.button.button = SDL_BUTTON_LEFT;
-        press.button.x = kBugWidth + 360;
-        press.button.y = 40;
+        press.button.x = cx;
+        press.button.y = cy;
         ui->on_event(press, 1, 1);
-        SDL_Event release = press;
-        release.type = SDL_EVENT_MOUSE_BUTTON_UP;
         ui->begin_frame(now_seconds());
-        app::ControlPanel::Status st;
         panel->frame(*ui, kBugWidth, session, settings, st);
         ui->end_frame();
+        SDL_Event release = press;
+        release.type = SDL_EVENT_MOUSE_BUTTON_UP;
         ui->on_event(release, 1, 1);
         ui->begin_frame(now_seconds());
         panel->frame(*ui, kBugWidth, session, settings, st);
         ui->end_frame();
+    }
+    if (!clicks.empty()) {
         SDL_Event away{};
         away.type = SDL_EVENT_WINDOW_MOUSE_LEAVE;
         ui->on_event(away, 1, 1);
@@ -280,13 +306,13 @@ int main(int argc, char** argv) {
 
     // ---- Live -----------------------------------------------------------------
     const Uint32 wake_event = SDL_RegisterEvents(1);
-    // A logo file was chosen: code 0 home, 1 away; data1 is a malloc'd path.
+    // A logo file was chosen: code 0 home, 1 away, 2 custom; data1 is a malloc'd path.
     const Uint32 logo_event = SDL_RegisterEvents(1);
     struct LogoRequest {
         Uint32 event;
         int which;
     };
-    static LogoRequest logo_requests[2] = {{logo_event, 0}, {logo_event, 1}};
+    static LogoRequest logo_requests[3] = {{logo_event, 0}, {logo_event, 1}, {logo_event, 2}};
     auto pick_logo = [&](int which) {
         static const SDL_DialogFileFilter filters[] = {{"Images", "png;jpg;jpeg;svg;bmp;gif;tga"}, {"All files", "*"}};
         SDL_ShowOpenFileDialog(
@@ -472,7 +498,9 @@ int main(int argc, char** argv) {
                         if (e.type == logo_event) {
                             const std::string url = app::path_to_file_url(static_cast<char*>(e.user.data1));
                             SDL_free(e.user.data1);
-                            (e.user.code == 0 ? settings.home_logo : settings.opponent_logo) = url;
+                            (e.user.code == 0   ? settings.home_logo
+                             : e.user.code == 1 ? settings.opponent_logo
+                                                : settings.custom_logo_file) = url;
                             save_at = now_seconds() + 0.5;
                             dirty = true;
                         } else if (e.type == wake_event) {
@@ -589,6 +617,7 @@ int main(int argc, char** argv) {
                     break;
                 case app::ControlPanel::Action::PickHomeLogo: pick_logo(0); break;
                 case app::ControlPanel::Action::PickAwayLogo: pick_logo(1); break;
+                case app::ControlPanel::Action::PickCustomLogo: pick_logo(2); break;
                 case app::ControlPanel::Action::PickFont: app::open_font_picker(settings.font_family); break;
                 case app::ControlPanel::Action::ToggleProjection:
                     if (proj.window) close_projection();

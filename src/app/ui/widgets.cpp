@@ -60,6 +60,9 @@ void Ui::on_event(const SDL_Event& e, float sx, float sy) {
             down_ = false;
             released_ = true;
             break;
+        case SDL_EVENT_MOUSE_WHEEL:
+            wheel_ += e.wheel.y;
+            break;
         case SDL_EVENT_WINDOW_MOUSE_LEAVE:
             mx_ = my_ = -1;
             break;
@@ -93,6 +96,7 @@ void Ui::end_frame() {
     if (pressed_ && !claimed_press_ && !open_combo_.id.empty()) open_combo_ = {};
     if (released_) active_.clear();
     pressed_ = released_ = false;
+    wheel_ = 0;
     double_click_ = false;
     keys_.clear();
     typed_.clear();
@@ -106,11 +110,7 @@ void Ui::clear_focus() {
 
 bool Ui::hovered(const Rect& r) const {
     // Popups are modal for hover/click outside themselves.
-    if (!open_combo_.id.empty()) {
-        const Rect& a = open_combo_.anchor;
-        const Rect pop{a.x, a.bottom(), a.w, static_cast<float>(open_combo_.items.size()) * 40.0f + 2.0f};
-        if (pop.contains(mx_, my_)) return false;
-    }
+    if (!open_combo_.id.empty() && open_combo_.rect().contains(mx_, my_)) return false;
     return r.contains(mx_, my_);
 }
 
@@ -170,7 +170,7 @@ bool Ui::button(const std::string& id, const Rect& r, const std::string& text, c
     TextStyle s;
     s.pixel_size = o.font_size;
     s.weight = 700;
-    s.color = (down || o.checked) ? brand::kCloud : brand::kInk;
+    s.color = (down || o.checked) ? brand::kCloud : o.enabled ? brand::kInk : brand::kStone;
     // contentItem: inset by Basic's padding (8 horizontal, 6 vertical),
     // centered both ways.
     const Rect c{r.x + 8, r.y + 6, r.w - 16, r.h - 12};
@@ -398,44 +398,73 @@ Ui::FieldEvent Ui::text_field(const std::string& id, const Rect& r, std::string&
 }
 
 int Ui::combo(const std::string& id, const Rect& r, const std::vector<std::string>& items, int current,
-              float font_size) {
+              float font_size, const std::string& placeholder, float item_h) {
     const bool open = open_combo_.id == id;
     const bool hover = !open && hovered(r);
     if (pressed_ && r.contains(mx_, my_) && active_.empty()) {
         active_ = id;
         claimed_press_ = true;
-        if (open) open_combo_ = {};
-        else open_combo_ = {id, r, items, current, font_size};
+        if (open || items.empty()) {
+            // An empty list has nothing to pick; don't open.
+            open_combo_ = {};
+        } else {
+            open_combo_ = {id, r, items, current, font_size, item_h};
+            // Start with the current row in view.
+            if (current >= open_combo_.visible_rows()) open_combo_.scroll = current - open_combo_.visible_rows() + 1;
+        }
     }
     p_->rect(r, brand::kInputBg, 4, hover ? brand::kForest : brand::kStone, 1);
     TextStyle s;
     s.pixel_size = font_size;
     s.color = brand::kInk;
-    const std::string shown = current >= 0 && current < static_cast<int>(items.size()) ? items[current] : "";
+    const bool has_current = current >= 0 && current < static_cast<int>(items.size());
+    const std::string shown = has_current ? items[static_cast<std::size_t>(current)] : placeholder;
+    if (!has_current) s.color = brand::kStone;
     p_->push_clip({r.x, r.y, r.w - 40, r.h});
     p_->text(r.x + 8, r.y + (r.h - p_->line_height(s)) / 2, shown, s);
     p_->pop_clip();
 
     // Basic style's double-arrow indicator: two chevrons in a 40x28 box.
     const float cx = r.right() - 20, cy = r.y + 2 + 14;
-    auto chevron = [&](float y, bool up) {
-        const float hw = 5.5f, hh = 4.0f, t = 1.4f;
-        const float dy = up ? -hh : hh;
-        const SDL_FPoint a{cx - hw, y}, b{cx, y + dy}, c{cx + hw, y};
-        auto seg = [&](SDL_FPoint p0, SDL_FPoint p1) {
-            const float steps = 12;
-            for (int i = 0; i <= steps; ++i) {
-                const float k = i / steps;
-                p_->rect({p0.x + (p1.x - p0.x) * k - t / 2, p0.y + (p1.y - p0.y) * k - t / 2, t, t}, kComboArrow,
-                         t / 2);
-            }
-        };
-        seg(a, b);
-        seg(b, c);
-    };
-    chevron(cy - 2.5f, true);
-    chevron(cy + 2.5f, false);
+    chevron(cx, cy - 2.5f, true, kComboArrow);
+    chevron(cx, cy + 2.5f, false, kComboArrow);
 
+    if (combo_choice_id_ == id && combo_choice_ >= 0) {
+        const int c = combo_choice_;
+        combo_choice_ = -1;
+        combo_choice_id_.clear();
+        return c;
+    }
+    return -1;
+}
+
+void Ui::chevron(float cx, float y, bool up, Rgba color, float hw) {
+    const float hh = hw * 0.72f, t = 1.4f;
+    const float dy = up ? -hh : hh;
+    const SDL_FPoint a{cx - hw, y}, b{cx, y + dy}, c{cx + hw, y};
+    auto seg = [&](SDL_FPoint p0, SDL_FPoint p1) {
+        const float steps = 12;
+        for (int i = 0; i <= steps; ++i) {
+            const float k = i / steps;
+            p_->rect({p0.x + (p1.x - p0.x) * k - t / 2, p0.y + (p1.y - p0.y) * k - t / 2, t, t}, color, t / 2);
+        }
+    };
+    seg(a, b);
+    seg(b, c);
+}
+
+int Ui::dropdown_button(const std::string& id, const Rect& r, const Rect& anchor,
+                        const std::vector<std::string>& items, int current, float font_size) {
+    const bool open = open_combo_.id == id;
+    const bool hover = !open && hovered(r);
+    if (pressed_ && r.contains(mx_, my_) && active_.empty()) {
+        active_ = id;
+        claimed_press_ = true;
+        if (open || items.empty()) open_combo_ = {};
+        else open_combo_ = {id, anchor, items, current, font_size, 32};
+    }
+    p_->rect(r, open ? brand::kForest : brand::kPanelBg, 4, hover || open ? brand::kForest : brand::kStone, 1);
+    chevron(r.x + r.w / 2, r.y + r.h / 2 - 2, false, open ? brand::kCloud : brand::kInk, 5.0f);
     if (combo_choice_id_ == id && combo_choice_ >= 0) {
         const int c = combo_choice_;
         combo_choice_ = -1;
@@ -465,12 +494,24 @@ void Ui::overlays() {
     }
 
     if (open_combo_.id.empty()) return;
-    const Rect& a = open_combo_.anchor;
-    const float item_h = 40;
-    const Rect pop{a.x, a.bottom(), a.w, static_cast<float>(open_combo_.items.size()) * item_h + 2};
+    const float item_h = open_combo_.item_h;
+    const Rect pop = open_combo_.rect();
+    const int rows = open_combo_.visible_rows();
+    const int max_scroll = std::max(0, static_cast<int>(open_combo_.items.size()) - rows);
+    if (wheel_ != 0 && pop.contains(mx_, my_))
+        open_combo_.scroll = std::clamp(open_combo_.scroll - static_cast<int>(std::round(wheel_)), 0, max_scroll);
     p_->rect(pop, brand::kPanelBg, 4, brand::kStone, 1);
-    for (std::size_t i = 0; i < open_combo_.items.size(); ++i) {
-        const Rect row{pop.x + 1, pop.y + 1 + static_cast<float>(i) * item_h, pop.w - 2, item_h};
+    if (max_scroll > 0) {
+        // A thin indicator of where the visible rows sit in the list.
+        const float track = pop.h - 8;
+        const float thumb = std::max(16.0f, track * static_cast<float>(rows) / static_cast<float>(open_combo_.items.size()));
+        const float ty = pop.y + 4 + (track - thumb) * static_cast<float>(open_combo_.scroll) / static_cast<float>(max_scroll);
+        p_->rect({pop.right() - 6, ty, 3, thumb}, brand::kStone, 1.5f);
+    }
+    for (int vi = 0; vi < rows; ++vi) {
+        const std::size_t i = static_cast<std::size_t>(vi + open_combo_.scroll);
+        if (i >= open_combo_.items.size()) break;
+        const Rect row{pop.x + 1, pop.y + 1 + static_cast<float>(vi) * item_h, pop.w - 2, item_h};
         const bool hover = row.contains(mx_, my_);
         if (hover || static_cast<int>(i) == open_combo_.current) p_->rect(row, kHighlight);
         TextStyle s;

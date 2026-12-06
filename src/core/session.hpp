@@ -1,7 +1,9 @@
 #pragma once
 
 #include <functional>
+#include <map>
 #include <string>
+#include <vector>
 
 #include "core/daktronics.hpp"
 #include "core/game_packet.hpp"
@@ -32,6 +34,26 @@ public:
     bool manual() const { return manual_; }
     bool sending() const { return send_; }
     bool connected() const { return connected_; }
+
+    // Everscore senders heard while listening, newest last: for the source
+    // picker shown when more than one is on the network. A sender drops off
+    // after 5 s of silence.
+    struct RemoteSender {
+        std::string ip;
+        std::string name;   // the sender's computer name, when it sends one
+        std::string teams;  // "HOME vs GUEST", when its packets carry names
+        double first_seen = 0;
+        double last_seen = 0;
+    };
+    std::vector<RemoteSender> senders() const;
+    // The sender being shown: the Source IP when one is set, otherwise the
+    // first sender heard, kept until it goes quiet (so two senders on one
+    // network don't fight over the score bug). Empty when none.
+    const std::string& following() const;
+
+    // Added to every packet this instance sends, so receivers can tell
+    // senders apart. Old receivers ignore the extra key.
+    void set_sender_name(std::string name) { sender_name_ = std::move(name); }
     bool count_down() const { return count_down_; }
 
     // Mode switches. Turning manual on forces send on; turning it off stops
@@ -81,6 +103,8 @@ public:
 
 private:
     void set_clock_tenths(int t);
+    bool note_sender(const std::string& ip, const Json& packet, double now);
+    Json stamp_source(Json state) const;
 
     AppSettings* settings_;
     Sender send_out_;
@@ -92,6 +116,9 @@ private:
     bool count_down_ = true;
     bool connected_ = false;
     double last_packet_ = -1e9;
+    std::map<std::string, RemoteSender> senders_;
+    std::string auto_source_;
+    std::string sender_name_;
     double next_clock_tick_ = 0;
     bool settings_dirty_ = false;
 };

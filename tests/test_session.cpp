@@ -133,6 +133,55 @@ void test_manual_actions() {
     check(last && last->find("period")->as_int() == 1 && last->find("home_name"), "manual packet shape");
 }
 
+void test_two_senders() {
+    section("two senders, empty Source IP");
+    Harness h;
+    h.settings.source_ip.clear();
+    auto pk = [](const char* sid, int seq, int score, const char* extra = "") {
+        return packet(sid, seq, std::string("\"home_score\": ") + std::to_string(score) + extra);
+    };
+    check(h.s.on_udp(pk("aa", 0, 10, R"(, "sender": "GYM-PC", "home_name": "Geoducks", "opponent_name": "Saints")"),
+                     "10.20.67.92", 1.0),
+          "first sender applied");
+    check(h.s.following() == "10.20.67.92", "follows the first sender heard");
+    h.s.on_udp(pk("bb", 0, 99), "10.135.156.24", 1.1);
+    check(h.s.board().home_score == 10, "second sender ignored, no flicker");
+    h.s.on_udp(pk("aa", 1, 11), "10.20.67.92", 1.2);
+    check(h.s.board().home_score == 11, "first sender keeps updating");
+
+    const auto list = h.s.senders();
+    check(list.size() == 2, "both listed for the picker");
+    check(list.size() == 2 && list[0].ip == "10.20.67.92" && list[0].name == "GYM-PC" &&
+              list[0].teams == "Geoducks vs Saints",
+          "name and teams from packets");
+    check(list.size() == 2 && list[1].ip == "10.135.156.24" && list[1].name.empty(), "old sender: IP only");
+
+    section("picking a sender");
+    h.settings.source_ip = "10.135.156.24";
+    h.s.on_udp(pk("bb", 1, 50), "10.135.156.24", 1.3);
+    check(h.s.board().home_score == 50 && h.s.following() == "10.135.156.24", "picked sender shown");
+    h.s.on_udp(pk("aa", 2, 12), "10.20.67.92", 1.4);
+    check(h.s.board().home_score == 50, "others ignored, still listed");
+    check(h.s.senders().size() == 2, "list unchanged");
+
+    section("first sender goes quiet");
+    h.settings.source_ip.clear();
+    h.s.on_udp(pk("bb", 2, 51), "10.135.156.24", 2.0);  // still following 10.20.67.92 (heard at 1.4)
+    check(h.s.board().home_score == 50, "auto stays on the first sender while it is alive");
+    h.s.tick(6.5);  // 10.20.67.92 silent > 5 s
+    check(h.s.senders().size() == 1 || h.s.senders().size() == 0, "silent senders drop off");
+    h.s.on_udp(pk("bb", 3, 52), "10.135.156.24", 6.6);
+    check(h.s.following() == "10.135.156.24" && h.s.board().home_score == 52, "moves to the one still sending");
+
+    section("sender name stamped on outgoing packets");
+    Harness g;
+    g.s.set_sender_name("GYM-PC");
+    g.s.set_manual(true);
+    g.s.adjust_home_score(1);
+    const auto out = Json::parse(g.sent.back());
+    check(out && out->find("sender") && out->find("sender")->as_string() == "GYM-PC", "sender key present");
+}
+
 }  // namespace
 
 int main() {
@@ -141,5 +190,6 @@ int main() {
     test_udp();
     test_manual_clock();
     test_manual_actions();
+    test_two_senders();
     return finish("session");
 }
