@@ -19,14 +19,14 @@ namespace es::core {
 // any one message only carries the fields its slice happens to overlap.
 //
 // Ported from the MIT-licensed scorebox-consoles 1.2.0 (see
-// THIRD_PARTY_NOTICES.md). Two deliberate differences:
+// THIRD_PARTY_NOTICES.md). Differences:
 //
 //  * Fields are independent. The original converted fields in a fixed order
 //    and a blank numeric field raised, silently dropping every field after
 //    it in that message. Here a field that does not parse is skipped alone.
-//  * State is reported after the message that changed it. The original sent
-//    the previous state before waiting for each message, so every update
-//    arrived one message late.
+//  * No busy-waiting. The original read the port one byte at a time with a
+//    zero timeout in its own process, spinning a CPU core while idle; the
+//    reader here blocks in poll() and runs on a thread.
 
 // Accumulates bytes from the serial port into complete messages. Bytes before
 // a SYN are discarded (the console idles with SYN-only "sync idle" traffic).
