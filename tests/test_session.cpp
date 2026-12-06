@@ -55,7 +55,7 @@ void test_serial() {
 void test_udp() {
     section("udp input");
     Harness h;
-    h.settings.source_ip.clear();  // default is the gym's sender, 10.20.67.92
+    h.settings.source_ip.clear();  // the default: accept any sender
     h.settings.local_names = false;
     check(h.s.on_udp(packet("aa", 0, R"("home_score": 5, "home_name": "Geoducks", "weight_class": "HWT")"),
                      "10.0.0.2", 1.0),

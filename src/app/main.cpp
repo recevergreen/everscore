@@ -158,9 +158,29 @@ int main(int argc, char** argv) {
         }
         std::printf("listening for scoreboard data on UDP 0.0.0.0:%d\n", opt.port);
     }
+    // Multicast alongside broadcast, so everscores on other subnets of the
+    // same campus network find each other with no address typed in.
+    std::string multicast_iface;
+    auto setup_multicast = [&] {
+        if (!udp.is_open()) return;
+        const std::string ip = core::local_ipv4_address();
+        if (ip == multicast_iface) return;
+        std::string why;
+        if (!udp.set_multicast_sending(ip, 16, &why)) std::fprintf(stderr, "multicast send setup: %s\n", why.c_str());
+        if (udp.join_group(core::kEverscoreGroup, ip, &why))
+            std::printf("joined multicast group %s on %s\n", core::kEverscoreGroup, ip.c_str());
+        else
+            std::fprintf(stderr, "multicast join: %s\n", why.c_str());
+        multicast_iface = ip;
+    };
+    setup_multicast();
     core::Session session(&settings, [&](const std::string& payload) {
-        if (udp.is_open() && !udp.send_to(opt.host, static_cast<std::uint16_t>(opt.port), payload))
-            std::fprintf(stderr, "failed to send UDP packet\n");
+        if (!udp.is_open()) return;
+        const auto port = static_cast<std::uint16_t>(opt.port);
+        if (!udp.send_to(opt.host, port, payload)) std::fprintf(stderr, "failed to send UDP packet\n");
+        // Receivers on the same subnet get both copies; the sequence filter
+        // drops the second.
+        udp.send_to(core::kEverscoreGroup, port, payload);
     });
     // Every launch starts in Automatic. The scorer's-table machine is the
     // Windows one, so it starts sending; Macs start listening. (Saved modes
@@ -411,6 +431,7 @@ int main(int argc, char** argv) {
         SDL_RenderPresent(renderer);
     };
     bool text_input_on = false;
+    double next_network_check = now_seconds() + 10;
     double save_at = 0;
     bool running = true;
     bool dirty = true;
@@ -419,6 +440,7 @@ int main(int argc, char** argv) {
         const double now = now_seconds();
         double wake = std::min(session.next_tick(now), ui->next_blink());
         if (save_at > 0) wake = std::min(wake, save_at);
+        wake = std::min(wake, next_network_check);
         if (ui->wants_frames()) wake = std::min(wake, now + 1.0 / 60.0);
         if (app::picker_open()) wake = std::min(wake, now + 0.05);
         if (ndi.streaming()) wake = std::min(wake, next_ndi);
@@ -499,6 +521,17 @@ int main(int argc, char** argv) {
         if (save_at > 0 && t >= save_at) {
             save_settings(settings_file, settings);
             save_at = 0;
+        }
+        if (t >= next_network_check) {
+            // A laptop that changed networks rejoins the group on its new
+            // interface, and shows its new address.
+            next_network_check = t + 10;
+            const std::string ip = core::local_ipv4_address();
+            if (ip != status.local_ip) {
+                status.local_ip = ip;
+                dirty = true;
+            }
+            setup_multicast();
         }
         if (ndi.streaming() && t >= next_ndi) {
             ndi_frame();

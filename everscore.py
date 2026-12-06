@@ -80,6 +80,41 @@ def prepare_packet(state: dict) -> bytes:
     return json.dumps(packet).encode('utf-8')
 
 
+# Multicast group sent to and listened on alongside the subnet broadcast, so
+# everscores on different subnets of the campus network find each other
+# without typing an address (broadcast stops at the router; this campus
+# routes multicast). Organization-local scope.
+MULTICAST_GROUP = "239.255.54.54"
+
+
+def setup_multicast(sock: socket.socket) -> None:
+    """Join the everscore group and send multicast out the main interface."""
+    iface = socket.inet_aton(get_local_ip())
+    try:
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 16)
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, iface)
+        sock.setsockopt(
+            socket.IPPROTO_IP,
+            socket.IP_ADD_MEMBERSHIP,
+            socket.inet_aton(MULTICAST_GROUP) + iface,
+        )
+        print(f"📡 Joined multicast group {MULTICAST_GROUP}", flush=True)
+    except OSError as e:
+        print(f"⚠️  Multicast unavailable ({e}); same-subnet broadcast only", flush=True)
+
+
+def send_everywhere(sock: socket.socket, payload: bytes, dest_addr) -> None:
+    """Broadcast (or unicast) as before, plus a copy to the multicast group.
+
+    Receivers that get both drop the second by its session/seq.
+    """
+    sock.sendto(payload, dest_addr)
+    try:
+        sock.sendto(payload, (MULTICAST_GROUP, dest_addr[1]))
+    except OSError:
+        pass
+
+
 def no_op(*args, **kwargs):
     """A no-operation function to silence callbacks during shutdown."""
     pass
@@ -731,7 +766,7 @@ class AppController(QObject):
 
     @Property(str, notify=_sourceIpChanged)
     def sourceIp(self):
-        return self.settings.value("sourceIp", "10.20.67.92")
+        return self.settings.value("sourceIp", "")
 
     @sourceIp.setter
     def sourceIp(self, value):
@@ -828,7 +863,7 @@ class AppController(QObject):
         if state and not _shutdown_event.is_set():
             try:
                 payload = prepare_packet(state)
-                self._udp_sock.sendto(payload, self._dest_addr)
+                send_everywhere(self._udp_sock, payload, self._dest_addr)
             except OSError as e:
                 print(f"⚠️  Failed to send manual update: {e}")
 
@@ -1027,6 +1062,7 @@ def main() -> None:
     try:
         udp_sock.bind(("0.0.0.0", args.port))
         print(f"📡 Listening for scoreboard data on UDP 0.0.0.0:{args.port}")
+        setup_multicast(udp_sock)
     except OSError as e:
         print(f"❌ Failed to bind UDP socket on 0.0.0.0:{args.port}: {e}")
         sys.exit(1)
@@ -1107,7 +1143,7 @@ def main() -> None:
         if not _shutdown_event.is_set():
             try:
                 payload = prepare_packet(data)
-                udp_sock.sendto(payload, dest_addr)
+                send_everywhere(udp_sock, payload, dest_addr)
             except OSError as e:
                 if not _shutdown_event.is_set():
                     print(f"⚠️  Failed to send UDP packet: {e}")

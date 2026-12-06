@@ -37,6 +37,29 @@ int main() {
     const std::string ip = local_ipv4_address();
     check(!ip.empty() && ip.find('.') != std::string::npos, "local address: " + ip);
 
+    section("multicast loopback");
+    std::string why;
+    check(rx.join_group(kEverscoreGroup, "", &why), "join group: " + why);
+    check(rx.join_group(kEverscoreGroup, "", &why), "joining again is a no-op");
+    check(tx.set_multicast_sending("", 1, &why), "multicast send options: " + why);
+    const std::string mpayload = R"({"via": "multicast"})";
+    if (!tx.send_to(kEverscoreGroup, port, mpayload)) {
+        // macOS's Local Network privacy refuses multicast to processes it has
+        // not allowed (EHOSTUNREACH); nothing to verify then.
+        std::printf("  skip  multicast send refused here (Local Network permission?)\n");
+    } else {
+        long got = 0;
+        std::string payload_in;
+        for (int i = 0; i < 10 && got >= 0; ++i) {
+            got = rx.receive(buf, sizeof buf, &from, 200);
+            if (got > 0) {
+                payload_in.assign(buf, static_cast<std::size_t>(got));
+                if (payload_in == mpayload) break;
+            }
+        }
+        check(payload_in == mpayload, "multicast datagram looped back");
+    }
+
     rx.close();
     check(rx.receive(buf, sizeof buf, &from, 0) == -1, "closed socket reports -1");
     return finish("udp");

@@ -32,7 +32,7 @@ struct AppSettings {
 #else
     bool send_mode = false;
 #endif
-    std::string source_ip = "10.20.67.92";
+    std::string source_ip;  // empty: accept any sender ("Empty = Auto")
 
     bool operator==(const AppSettings&) const = default;
 

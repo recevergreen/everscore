@@ -92,6 +92,8 @@ bool UdpSocket::bind(std::uint16_t port, std::string* error) {
 void UdpSocket::close() {
     if (sock_ != kInvalid) close_socket(sock_);
     sock_ = kInvalid;
+    joined_group_.clear();
+    joined_iface_.clear();
 }
 
 bool UdpSocket::send_to(const std::string& host, std::uint16_t port, const std::string& payload) {
@@ -101,6 +103,58 @@ bool UdpSocket::send_to(const std::string& host, std::uint16_t port, const std::
     const auto n = ::sendto(sock_, payload.data(), static_cast<int>(payload.size()), 0,
                             reinterpret_cast<sockaddr*>(&addr), sizeof addr);
     return n == static_cast<decltype(n)>(payload.size());
+}
+
+bool UdpSocket::join_group(const std::string& group, const std::string& interface_ip, std::string* error) {
+    if (sock_ == kInvalid) return false;
+    if (group == joined_group_ && interface_ip == joined_iface_) return true;
+    // Leave the old membership first (different interface after a move).
+    if (!joined_group_.empty()) {
+        ip_mreq old{};
+        inet_pton(AF_INET, joined_group_.c_str(), &old.imr_multiaddr);
+        if (joined_iface_.empty() || inet_pton(AF_INET, joined_iface_.c_str(), &old.imr_interface) != 1)
+            old.imr_interface.s_addr = htonl(INADDR_ANY);
+        setsockopt(sock_, IPPROTO_IP, IP_DROP_MEMBERSHIP, reinterpret_cast<const char*>(&old), sizeof old);
+        joined_group_.clear();
+        joined_iface_.clear();
+    }
+    ip_mreq m{};
+    if (inet_pton(AF_INET, group.c_str(), &m.imr_multiaddr) != 1) {
+        if (error) *error = "bad group address";
+        return false;
+    }
+    if (interface_ip.empty() || inet_pton(AF_INET, interface_ip.c_str(), &m.imr_interface) != 1)
+        m.imr_interface.s_addr = htonl(INADDR_ANY);
+    if (setsockopt(sock_, IPPROTO_IP, IP_ADD_MEMBERSHIP, reinterpret_cast<const char*>(&m), sizeof m) != 0) {
+        if (error) *error = "IP_ADD_MEMBERSHIP: " + last_error();
+        return false;
+    }
+    joined_group_ = group;
+    joined_iface_ = interface_ip;
+    return true;
+}
+
+bool UdpSocket::set_multicast_sending(const std::string& interface_ip, int ttl, std::string* error) {
+    if (sock_ == kInvalid) return false;
+#ifdef _WIN32
+    const DWORD t = static_cast<DWORD>(ttl);
+    const DWORD loop = 1;
+#else
+    const unsigned char t = static_cast<unsigned char>(ttl);
+    const unsigned char loop = 1;
+#endif
+    if (setsockopt(sock_, IPPROTO_IP, IP_MULTICAST_TTL, reinterpret_cast<const char*>(&t), sizeof t) != 0 ||
+        setsockopt(sock_, IPPROTO_IP, IP_MULTICAST_LOOP, reinterpret_cast<const char*>(&loop), sizeof loop) != 0) {
+        if (error) *error = "multicast options: " + last_error();
+        return false;
+    }
+    in_addr iface{};
+    if (interface_ip.empty() || inet_pton(AF_INET, interface_ip.c_str(), &iface) != 1) iface.s_addr = htonl(INADDR_ANY);
+    if (setsockopt(sock_, IPPROTO_IP, IP_MULTICAST_IF, reinterpret_cast<const char*>(&iface), sizeof iface) != 0) {
+        if (error) *error = "IP_MULTICAST_IF: " + last_error();
+        return false;
+    }
+    return true;
 }
 
 long UdpSocket::receive(char* buf, std::size_t cap, std::string* from_ip, int timeout_ms) {
