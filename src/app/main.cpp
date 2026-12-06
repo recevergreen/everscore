@@ -162,6 +162,15 @@ int main(int argc, char** argv) {
         if (udp.is_open() && !udp.send_to(opt.host, static_cast<std::uint16_t>(opt.port), payload))
             std::fprintf(stderr, "failed to send UDP packet\n");
     });
+    // Every launch starts in Automatic. The scorer's-table machine is the
+    // Windows one, so it starts sending; Macs start listening. (Saved modes
+    // are not restored -- the QML never restored them either.)
+    session.set_manual(false);
+#ifdef _WIN32
+    session.set_send(true);
+#else
+    session.set_send(false);
+#endif
     if (opt.manual) session.set_manual(true);
     else if (opt.send) session.set_send(true);
     if (opt.state_file)
