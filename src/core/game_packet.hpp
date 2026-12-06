@@ -86,6 +86,15 @@ int parse_clock_tenths(std::string_view clock);
 // Python's int(x) for a JSON value, with `fallback` where Python would raise.
 int json_to_int(const Json* v, int fallback = 0);
 
+// Direct delivery. A listening everscore sends this to the sender it follows
+// every couple of seconds; the sender then also sends each update straight to
+// it. Wi-Fi holds broadcast and multicast frames until the next beacon
+// (~102 ms) and never resends them, which made the clock tick unevenly;
+// unicast goes out immediately and is retried. It's a JSON list, which
+// receivers expecting a game-state object (including the Python app) ignore.
+std::string subscribe_payload();
+bool is_subscribe(std::string_view payload);
+
 // Per-sender ordering. A packet is dropped when it comes from the same
 // session as the last accepted packet from that address and its seq is not
 // newer. A new session id from an address (the sender restarted) resets it.

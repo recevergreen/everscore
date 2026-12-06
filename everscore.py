@@ -103,16 +103,65 @@ def setup_multicast(sock: socket.socket) -> None:
         print(f"⚠️  Multicast unavailable ({e}); same-subnet broadcast only", flush=True)
 
 
-def send_everywhere(sock: socket.socket, payload: bytes, dest_addr) -> None:
-    """Broadcast (or unicast) as before, plus a copy to the multicast group.
+# Direct delivery. A listening everscore sends SUBSCRIBE_MESSAGE to the sender
+# it follows every couple of seconds; the sender then also sends each update
+# straight to it. Wi-Fi holds broadcast/multicast frames until the next beacon
+# (~102 ms) and never resends them, which made the clock tick unevenly; unicast
+# goes out immediately and is retried. It's a JSON list, which receivers
+# expecting a game-state object ignore.
+SUBSCRIBE_MESSAGE = json.dumps(["everscore-subscribe", 1]).encode()
+SUBSCRIBE_EVERY_MS = 2000
+SUBSCRIBER_TIMEOUT = 6.0  # seconds: three missed requests
+MAX_SUBSCRIBERS = 32
+_subscribers: dict[str, float] = {}  # receiver IP -> last request
+_subscribers_lock = threading.Lock()
+_last_sender_ip: str | None = None  # receiver side: who to ask
 
-    Receivers that get both drop the second by its session/seq.
+
+def is_subscribe(payload: bytes) -> bool:
+    if not payload.lstrip().startswith(b"["):
+        return False
+    try:
+        msg = json.loads(payload)
+    except ValueError:
+        return False
+    return isinstance(msg, list) and bool(msg) and msg[0] == "everscore-subscribe"
+
+
+def note_subscriber(ip: str) -> None:
+    with _subscribers_lock:
+        if ip not in _subscribers:
+            if len(_subscribers) >= MAX_SUBSCRIBERS:
+                return
+            print(f"📡 Receiver {ip} asked for direct updates", flush=True)
+        _subscribers[ip] = time.time()
+
+
+def current_subscribers() -> list[str]:
+    now = time.time()
+    with _subscribers_lock:
+        for ip in [ip for ip, t in _subscribers.items() if now - t > SUBSCRIBER_TIMEOUT]:
+            del _subscribers[ip]
+            print(f"📡 Receiver {ip} stopped asking for direct updates", flush=True)
+        return list(_subscribers)
+
+
+def send_everywhere(sock: socket.socket, payload: bytes, dest_addr) -> None:
+    """Broadcast (or unicast) as before, plus a copy to the multicast group
+    and one straight to each receiver that subscribed.
+
+    Receivers that get several copies drop the extras by their session/seq.
     """
     sock.sendto(payload, dest_addr)
     try:
         sock.sendto(payload, (MULTICAST_GROUP, dest_addr[1]))
     except OSError:
         pass
+    for ip in current_subscribers():
+        try:
+            sock.sendto(payload, (ip, dest_addr[1]))
+        except OSError:
+            pass
 
 
 def no_op(*args, **kwargs):
@@ -1180,6 +1229,8 @@ def main() -> None:
                     print(f"🔌 Established session with sender at {ip_addr} (session: {session_id})")
 
                 _last_received_packets[ip_addr] = (session_id, seq, time.time())
+            global _last_sender_ip
+            _last_sender_ip = ip_addr
 
             # 2. Mark packet as received for UI connection indicator
             app_controller.register_packet_received()
@@ -1227,7 +1278,14 @@ def main() -> None:
         while not _shutdown_event.is_set():
             try:
                 payload, addr = udp_sock.recvfrom(8192)
-                udp_manager.packet_received.emit(payload.decode(), addr[0])
+                if is_subscribe(payload):
+                    note_subscriber(addr[0])
+                    continue
+                try:
+                    text = payload.decode()
+                except UnicodeDecodeError:
+                    continue  # not an everscore packet; don't let it end this thread
+                udp_manager.packet_received.emit(text, addr[0])
             except socket.timeout:
                 continue
             except OSError:
@@ -1237,6 +1295,24 @@ def main() -> None:
         print("UDP receive thread finished.")
 
     threading.Thread(target=receive_loop, daemon=True).start()
+
+    # Listening: ask the sender being shown (the Source IP, else the last one
+    # heard) for direct updates, every couple of seconds.
+    def request_direct_updates():
+        if not should_apply_udp_input() or _shutdown_event.is_set():
+            return
+        target = (app_controller.sourceIp or "").strip() or _last_sender_ip
+        if not target:
+            return
+        try:
+            udp_sock.sendto(SUBSCRIBE_MESSAGE, (target, args.port))
+        except OSError:
+            pass
+
+    subscribe_timer = QTimer()
+    subscribe_timer.setInterval(SUBSCRIBE_EVERY_MS)
+    subscribe_timer.timeout.connect(request_direct_updates)
+    subscribe_timer.start()
 
     # --------------------------------------------------------------------- #
     # Final setup and execution

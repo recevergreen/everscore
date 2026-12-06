@@ -182,6 +182,37 @@ void test_two_senders() {
     check(out && out->find("sender") && out->find("sender")->as_string() == "GYM-PC", "sender key present");
 }
 
+void test_direct_delivery() {
+    section("receiver asks the sender it follows");
+    Harness rx;
+    rx.settings.source_ip.clear();
+    check(rx.s.subscription_due(1.0).empty(), "nothing to ask before hearing a sender");
+    rx.s.on_udp(packet("aa", 0, R"("home_score": 1)"), "10.135.156.24", 1.0);
+    check(rx.s.subscription_due(1.0) == "10.135.156.24", "asks right away");
+    check(rx.s.subscription_due(1.5).empty(), "then waits");
+    check(rx.s.subscription_due(3.1) == "10.135.156.24", "every 2 s");
+    rx.settings.source_ip = "10.20.67.92";
+    check(rx.s.subscription_due(3.2) == "10.20.67.92", "a typed Source IP is asked immediately");
+    rx.s.set_send(true);
+    check(rx.s.subscription_due(10).empty(), "senders don't subscribe");
+
+    section("sender keeps a list");
+    Harness tx;
+    tx.s.set_manual(true);
+    tx.s.on_subscribe("10.135.17.128", 1.0);
+    tx.s.on_subscribe("10.135.156.24", 1.0);
+    check(tx.s.subscribers().size() == 2, "both listed");
+    tx.s.on_subscribe("10.135.17.128", 5.0);  // renewed
+    tx.s.tick(7.5);                            // .24 silent 6.5 s
+    const auto subs = tx.s.subscribers();
+    check(subs.size() == 1 && subs[0] == "10.135.17.128", "silent receivers drop off");
+    for (int i = 0; i < 40; ++i) tx.s.on_subscribe("10.0.0." + std::to_string(i), 8.0);
+    check(tx.s.subscribers().size() == 32, "capped at 32");
+    tx.s.set_manual(false);
+    tx.s.set_send(false);
+    check(tx.s.subscribers().empty(), "a listening instance sends nothing directly");
+}
+
 }  // namespace
 
 int main() {
@@ -191,5 +222,6 @@ int main() {
     test_manual_clock();
     test_manual_actions();
     test_two_senders();
+    test_direct_delivery();
     return finish("session");
 }

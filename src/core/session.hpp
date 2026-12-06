@@ -51,6 +51,16 @@ public:
     // network don't fight over the score bug). Empty when none.
     const std::string& following() const;
 
+    // ---- Direct delivery (see subscribe_payload) ----------------------------
+    // Sender side: a receiver asked for direct copies.
+    void on_subscribe(const std::string& ip, double now);
+    // Receivers to send each update to directly (sending modes only).
+    std::vector<std::string> subscribers() const;
+    // Receiver side: where to send the subscription request now, or empty
+    // (not listening, or no sender yet). Rate-limited to every 2 s.
+    std::string subscription_due(double now);
+    bool listening() const { return !manual_ && !send_; }
+
     // Added to every packet this instance sends, so receivers can tell
     // senders apart. Old receivers ignore the extra key.
     void set_sender_name(std::string name) { sender_name_ = std::move(name); }
@@ -117,6 +127,9 @@ private:
     bool connected_ = false;
     double last_packet_ = -1e9;
     std::map<std::string, RemoteSender> senders_;
+    std::map<std::string, double> subscribers_;  // receiver IP -> last request
+    double next_subscribe_ = 0;
+    std::string subscribed_to_;
     std::string auto_source_;
     std::string sender_name_;
     double next_clock_tick_ = 0;

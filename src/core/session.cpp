@@ -9,6 +9,9 @@ namespace {
 constexpr double kClockInterval = 0.1;
 constexpr double kConnectionTimeout = 3.0;
 constexpr double kSenderTimeout = 5.0;
+constexpr double kSubscribeEvery = 2.0;
+constexpr double kSubscriberTimeout = 6.0;  // three missed requests
+constexpr std::size_t kMaxSubscribers = 32;
 constexpr int kClockMax = 59999;  // 99:59.9
 }  // namespace
 
@@ -101,6 +104,14 @@ bool Session::on_udp(const std::string& payload, const std::string& from_ip, dou
 
 bool Session::tick(double now) {
     bool changed = false;
+    for (auto it = subscribers_.begin(); it != subscribers_.end();) {
+        if (now - it->second > kSubscriberTimeout) {
+            std::printf("receiver %s stopped asking for direct updates\n", it->first.c_str());
+            it = subscribers_.erase(it);
+        } else {
+            ++it;
+        }
+    }
     for (auto it = senders_.begin(); it != senders_.end();) {
         if (now - it->second.last_seen > kSenderTimeout) {
             if (it->first == auto_source_) auto_source_.clear();
@@ -136,6 +147,8 @@ bool Session::tick(double now) {
 
 double Session::next_tick(double now) const {
     double next = 1e18;
+    for (const auto& [ip, last] : subscribers_) next = std::min(next, last + kSubscriberTimeout + 0.01);
+    if (listening() && !following().empty()) next = std::min(next, std::max(now, next_subscribe_));
     if (board_.clock_running && manual_)
         next = next_clock_tick_ > 0 ? next_clock_tick_ : now + kClockInterval;
     if (connected_) next = std::min(next, last_packet_ + kConnectionTimeout + 0.01);
@@ -196,6 +209,37 @@ void Session::send_manual_update() {
     const ManualState m =
         board_.manual_state(settings_->home_name, settings_->opponent_name, settings_->weight_class);
     send_out_(stamper_.finish(stamp_source(manual_state_json(m))));
+}
+
+void Session::on_subscribe(const std::string& ip, double now) {
+    auto it = subscribers_.find(ip);
+    if (it == subscribers_.end()) {
+        if (subscribers_.size() >= kMaxSubscribers) return;
+        std::printf("receiver %s asked for direct updates\n", ip.c_str());
+        subscribers_[ip] = now;
+    } else {
+        it->second = now;
+    }
+}
+
+std::vector<std::string> Session::subscribers() const {
+    std::vector<std::string> out;
+    if (listening()) return out;
+    for (const auto& [ip, last] : subscribers_) out.push_back(ip);
+    return out;
+}
+
+std::string Session::subscription_due(double now) {
+    const std::string& target = following();
+    if (!listening() || target.empty()) return {};
+    // Ask right away when the followed sender changes, then every 2 s.
+    if (target != subscribed_to_) {
+        subscribed_to_ = target;
+        next_subscribe_ = now;
+    }
+    if (now < next_subscribe_) return {};
+    next_subscribe_ = now + kSubscribeEvery;
+    return target;
 }
 
 Json Session::stamp_source(Json state) const {

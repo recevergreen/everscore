@@ -36,6 +36,7 @@
 #include "app/ui/painter.hpp"
 #include "app/ui/widgets.hpp"
 #include "core/color.hpp"
+#include "core/game_packet.hpp"
 #include "core/json.hpp"
 #include "core/scoreboard.hpp"
 #include "core/session.hpp"
@@ -190,6 +191,9 @@ int main(int argc, char** argv) {
         // Receivers on the same subnet get both copies; the sequence filter
         // drops the second.
         udp.send_to(core::kEverscoreGroup, port, payload);
+        // And straight to every receiver that asked: no waiting for a Wi-Fi
+        // beacon, and lost packets are retried.
+        for (const std::string& ip : session.subscribers()) udp.send_to(ip, port, payload);
     });
     // Every launch starts in Automatic. The scorer's-table machine is the
     // Windows one, so it starts sending; Macs start listening. (Saved modes
@@ -508,8 +512,10 @@ int main(int argc, char** argv) {
                             for (const app::IoEvent& ev : io->drain()) {
                                 if (const auto* su = std::get_if<app::SerialUpdate>(&ev))
                                     dirty |= session.on_serial(su->state);
-                                else if (const auto* up = std::get_if<app::UdpPacket>(&ev))
-                                    dirty |= session.on_udp(up->payload, up->from_ip, t);
+                                else if (const auto* up = std::get_if<app::UdpPacket>(&ev)) {
+                                    if (core::is_subscribe(up->payload)) session.on_subscribe(up->from_ip, t);
+                                    else dirty |= session.on_udp(up->payload, up->from_ip, t);
+                                }
                             }
                         } else {
                             // Mouse/keyboard for the panel, in logical coordinates.
@@ -529,6 +535,8 @@ int main(int argc, char** argv) {
 
         const double t = now_seconds();
         dirty |= session.tick(t);
+        if (const std::string to = session.subscription_due(t); !to.empty() && udp.is_open())
+            udp.send_to(to, static_cast<std::uint16_t>(opt.port), core::subscribe_payload());
         {
             app::ColorTarget target;
             core::Rgba color;

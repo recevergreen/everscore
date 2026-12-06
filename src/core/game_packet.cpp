@@ -160,6 +160,18 @@ ScoreUpdate decode_update(const Json& p) {
     return u;
 }
 
+std::string subscribe_payload() { return R"(["everscore-subscribe", 1])"; }
+
+bool is_subscribe(std::string_view payload) {
+    // Cheap reject first: game-state packets are objects.
+    std::size_t i = 0;
+    while (i < payload.size() && (payload[i] == ' ' || payload[i] == '\n' || payload[i] == '\r' || payload[i] == '\t')) ++i;
+    if (i >= payload.size() || payload[i] != '[') return false;
+    const auto j = Json::parse(payload);
+    return j && j->is_array() && !j->items().empty() && j->items()[0].is_string() &&
+           j->items()[0].as_string() == "everscore-subscribe";
+}
+
 SequenceFilter::Verdict SequenceFilter::check(const std::string& ip, const Json& packet) {
     const Json* session = packet.find("session_id");
     const Json* seq = packet.find("seq");

@@ -114,6 +114,17 @@ void test_sequence() {
     check(f.check("10.0.0.2", Json::object()) == V::Accept, "unstamped packets always pass");
 }
 
+void test_subscribe() {
+    section("subscribe message");
+    check(is_subscribe(subscribe_payload()), "round trip");
+    check(is_subscribe(R"(  ["everscore-subscribe", 2])"), "future versions too");
+    check(!is_subscribe(R"({"home_score": 1})"), "game state is not a subscription");
+    check(!is_subscribe("[1, 2]") && !is_subscribe("[") && !is_subscribe(""), "other lists and junk");
+    // The Python receiver ignores anything that isn't a JSON object.
+    const auto j = Json::parse(subscribe_payload());
+    check(j && !j->is_object(), "not an object, so old receivers skip it");
+}
+
 }  // namespace
 
 int main() {
@@ -122,5 +133,6 @@ int main() {
     test_clock_text();
     test_decode();
     test_sequence();
+    test_subscribe();
     return finish("game_packet");
 }
