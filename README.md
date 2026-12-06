@@ -12,3 +12,25 @@ Releases do not have any required packages, but to edit the source code yourself
 - pyserial
 - scorebox-consoles
 - pyinstaller
+
+# Native build (C++ / SDL3)
+
+The C++ port lives alongside the Python app (`src/`, `tests/`, `vendor/`, `cmake/`). It needs CMake 3.24+, Ninja and a C++20 compiler; Windows builds are cross-compiled from macOS with [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (expected at `~/Code/llvm-mingw`, or set `LLVM_MINGW`).
+
+```sh
+vendor/build_deps.sh macos            # once: SDL3, SDL3_image, FreeType, HarfBuzz, SDL3_ttf (static)
+cmake -S . -B out-rel -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build out-rel                 # -> out-rel/everscore.app
+
+vendor/build_deps.sh windows-x64
+cmake -S . -B out-win -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/llvm-mingw.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build out-win                 # -> out-win/everscore.exe + media/
+
+ctest --test-dir out-rel              # headless tests (protocol, packets, settings, session)
+```
+
+The build directories are `out*/` because PyInstaller uses `build/` and `dist/`.
+
+- **NDI**: the runtime is loaded at run time. On macOS the build copies `libndi.dylib` into the app when the NDI SDK for Apple is installed. On Windows, install the NDI Runtime (or put `Processing.NDI.Lib.x64.dll` next to `everscore.exe`); without it the NDI button is disabled.
+- **Hardware check**: `everscore_probe` lists serial ports; `everscore_probe auto --record game.bin` reads the console and records raw bytes; `everscore_probe --replay game.bin` replays a recording.
+- **Screenshots**: `everscore --screenshot out.png [--manual] [--send] [--settings-page] [--settings s.json] [--state g.json]` renders one frame offscreen.

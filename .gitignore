@@ -1,1 +1,8 @@
 .DS_Store
+out/
+vendor/.cache/
+vendor/.build/
+vendor/macos/
+vendor/windows-x64/
+out-win/
+out-rel/

@@ -1,0 +1,179 @@
+#include "core/session.hpp"
+
+#include <algorithm>
+#include <cstdio>
+
+namespace es::core {
+
+namespace {
+constexpr double kClockInterval = 0.1;
+constexpr double kConnectionTimeout = 3.0;
+constexpr int kClockMax = 59999;  // 99:59.9
+}  // namespace
+
+Session::Session(AppSettings* settings, Sender send) : settings_(settings), send_out_(std::move(send)) {}
+
+void Session::set_manual(bool on) {
+    manual_ = on;
+    settings_->manual_mode = on;
+    settings_dirty_ = true;
+    if (on) {
+        send_ = true;
+        settings_->send_mode = true;
+    } else {
+        board_.clock_running = false;
+    }
+}
+
+void Session::set_send(bool on) {
+    if (manual_) return;
+    send_ = on;
+    settings_->send_mode = on;
+    settings_dirty_ = true;
+}
+
+bool Session::on_serial(const BasketballState& console) {
+    if (manual_ || !send_) return false;
+    const Json state = serial_state_json(console);
+    const Scoreboard before = board_;
+    apply_update(board_, decode_update(state), /*automatic=*/true);
+    if (send_out_) send_out_(stamper_.finish(state));
+    return !(board_ == before);
+}
+
+bool Session::on_udp(const std::string& payload, const std::string& from_ip, double now) {
+    if (manual_ || send_) return false;
+    if (!settings_->source_ip.empty() && from_ip != settings_->source_ip) return false;
+    const auto packet = Json::parse(payload);
+    if (!packet || !packet->is_object()) {
+        std::fprintf(stderr, "received invalid JSON packet, ignoring\n");
+        return false;
+    }
+    switch (sequence_.check(from_ip, *packet)) {
+        case SequenceFilter::Verdict::Stale: return false;
+        case SequenceFilter::Verdict::AcceptNewSession:
+            std::printf("established session with sender at %s\n", from_ip.c_str());
+            break;
+        case SequenceFilter::Verdict::Accept: break;
+    }
+
+    bool changed = !connected_;
+    connected_ = true;
+    last_packet_ = now;
+
+    const ScoreUpdate u = decode_update(*packet);
+    const Scoreboard before = board_;
+    apply_update(board_, u, /*automatic=*/true);
+    changed |= !(board_ == before);
+
+    auto take = [&](const std::optional<std::string>& v, std::string& field) {
+        if (v && *v != field) {
+            field = *v;
+            settings_dirty_ = true;
+            changed = true;
+        }
+    };
+    if (!settings_->local_names) {
+        take(u.home_name, settings_->home_name);
+        take(u.opponent_name, settings_->opponent_name);
+    }
+    take(u.weight_class, settings_->weight_class);
+    return changed;
+}
+
+bool Session::tick(double now) {
+    bool changed = false;
+    if (connected_ && now - last_packet_ > kConnectionTimeout) {
+        connected_ = false;
+        changed = true;
+    }
+    // The clock only runs locally in manual mode.
+    if (board_.clock_running && manual_) {
+        if (next_clock_tick_ <= 0) next_clock_tick_ = now + kClockInterval;
+        while (now >= next_clock_tick_ && board_.clock_running) {
+            next_clock_tick_ += kClockInterval;
+            if (count_down_) {
+                if (board_.clock_tenths > 0) set_clock_tenths(board_.clock_tenths - 1);
+                else board_.clock_running = false;
+            } else {
+                if (board_.clock_tenths < kClockMax) set_clock_tenths(board_.clock_tenths + 1);
+                else board_.clock_running = false;
+            }
+            changed = true;
+        }
+    } else {
+        next_clock_tick_ = 0;
+    }
+    return changed;
+}
+
+double Session::next_tick(double now) const {
+    double next = 1e18;
+    if (board_.clock_running && manual_)
+        next = next_clock_tick_ > 0 ? next_clock_tick_ : now + kClockInterval;
+    if (connected_) next = std::min(next, last_packet_ + kConnectionTimeout + 0.01);
+    return next;
+}
+
+void Session::set_clock_tenths(int t) {
+    board_.clock_tenths = std::clamp(t, 0, kClockMax);
+    // The display used to resend on every clock change.
+    send_manual_update();
+}
+
+void Session::adjust_home_score(int d) { board_.set_home_score(board_.home_score + d); send_manual_update(); }
+void Session::adjust_visitor_score(int d) { board_.set_visitor_score(board_.visitor_score + d); send_manual_update(); }
+void Session::reset_home_score() { board_.set_home_score(0); send_manual_update(); }
+void Session::reset_visitor_score() { board_.set_visitor_score(0); send_manual_update(); }
+void Session::adjust_home_fouls(int d) { board_.set_home_fouls(board_.home_fouls + d); send_manual_update(); }
+void Session::adjust_visitor_fouls(int d) { board_.set_visitor_fouls(board_.visitor_fouls + d); send_manual_update(); }
+void Session::reset_home_fouls() { board_.set_home_fouls(0); send_manual_update(); }
+void Session::reset_visitor_fouls() { board_.set_visitor_fouls(0); send_manual_update(); }
+void Session::adjust_period(int d) { board_.set_period(board_.period + d); send_manual_update(); }
+void Session::reset_period() { board_.set_period(1); send_manual_update(); }
+
+void Session::set_clock(int minutes, int seconds) { set_clock_tenths((minutes * 60 + seconds) * 10); }
+
+void Session::start_clock(int minutes, int seconds) {
+    set_clock(minutes, seconds);
+    board_.clock_running = true;
+    next_clock_tick_ = 0;
+}
+
+void Session::stop_clock() { board_.clock_running = false; }
+
+void Session::set_home_name(const std::string& v) {
+    if (settings_->home_name == v) return;
+    settings_->home_name = v;
+    settings_dirty_ = true;
+    send_manual_update();
+}
+
+void Session::set_opponent_name(const std::string& v) {
+    if (settings_->opponent_name == v) return;
+    settings_->opponent_name = v;
+    settings_dirty_ = true;
+    send_manual_update();
+}
+
+void Session::set_weight_class(const std::string& v) {
+    if (settings_->weight_class == v) return;
+    settings_->weight_class = v;
+    settings_dirty_ = true;
+    send_manual_update();
+}
+
+void Session::send_manual_update() {
+    if (!manual_ || !send_ || !send_out_) return;
+    const ManualState m =
+        board_.manual_state(settings_->home_name, settings_->opponent_name, settings_->weight_class);
+    send_out_(stamper_.finish(manual_state_json(m)));
+}
+
+bool Session::take_settings_dirty() {
+    const bool d = settings_dirty_;
+    settings_dirty_ = false;
+    return d;
+}
+
+}  // namespace es::core
