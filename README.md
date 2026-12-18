@@ -23,13 +23,13 @@ The C++ port lives alongside the Python app (`src/`, `tests/`, `vendor/`, `cmake
 ./build.sh all --package            # both, plus release .zips in out-rel/package and out-win/package
 
 ./build.sh --sign auto --package    # macOS signed with the keychain's Developer ID
-./build.sh --sign auto --notarize everscore   # ...and notarized by Apple, ticket stapled
+./build.sh --sign auto --dmg --notarize        # ...plus everscore.dmg, both notarized by Apple and stapled
 ./build.sh windows --win-cert cert.pfx         # Windows Authenticode (osslsigncode; EVERSCORE_WIN_CERT_PASSWORD)
 
 ./cleanup.sh                        # remove PyInstaller and native build output (--all: dependencies too)
 ```
 
-Notarizing needs a one-time keychain profile: `xcrun notarytool store-credentials everscore --apple-id <apple id> --team-id <team id>` (with an app-specific password). The build directories are `out*/` because PyInstaller uses `build/` and `dist/`. Both apps use the same icon (`icon.icns`, `icon.ico`).
+Notarizing uses the `EVERSCORE_NOTARY` keychain profile, created once with the `updatepassword.sh` notary script (project name `everscore`, an app-specific password), or `--notarize OTHER_PROFILE`. The build directories are `out*/` because PyInstaller uses `build/` and `dist/`. Both apps use the same icon (`icon.icns`, `icon.ico`).
 
 - **Validating a build** on another Mac or a Windows PC: `docs/VALIDATION.md` (also inside each package).
 - **Logs**: each run writes `everscore.log` beside its settings (macOS `~/Library/Application Support/The Evergreen State College/everscore/`, Windows `%APPDATA%\The Evergreen State College\everscore\`).

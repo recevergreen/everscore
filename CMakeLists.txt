@@ -128,7 +128,11 @@ if(APPLE)
     configure_file(cmake/Info.plist.in "${CMAKE_BINARY_DIR}/Info.plist" @ONLY)
     set_target_properties(everscore PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/Info.plist")
     set(EVERSCORE_RESOURCES "$<TARGET_BUNDLE_CONTENT_DIR:everscore>/Resources")
-    add_custom_command(TARGET everscore POST_BUILD
+    # Resources and the signature are refreshed on every build, not only when
+    # the executable relinks: a changed Info.plist or media file must still
+    # end up in a validly signed bundle.
+    add_custom_target(everscore_bundle ALL DEPENDS everscore)
+    add_custom_command(TARGET everscore_bundle POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "${EVERSCORE_RESOURCES}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/icon.icns" "${EVERSCORE_RESOURCES}/icon.icns"
         COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${CMAKE_SOURCE_DIR}/media" "${EVERSCORE_RESOURCES}/media"
@@ -141,7 +145,7 @@ if(APPLE)
     set(NDI_SDK_DIR "/Library/NDI SDK for Apple" CACHE PATH "NDI SDK for Apple")
     if(EXISTS "${NDI_SDK_DIR}/lib/macOS/libndi.dylib")
         set(EVERSCORE_FRAMEWORKS "$<TARGET_BUNDLE_CONTENT_DIR:everscore>/Frameworks")
-        add_custom_command(TARGET everscore POST_BUILD
+        add_custom_command(TARGET everscore_bundle POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E make_directory "${EVERSCORE_FRAMEWORKS}"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NDI_SDK_DIR}/lib/macOS/libndi.dylib" "${EVERSCORE_FRAMEWORKS}/"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NDI_SDK_DIR}/lib/macOS/libndi_licenses.txt" "${EVERSCORE_RESOURCES}/"
@@ -152,7 +156,7 @@ if(APPLE)
     # EVERSCORE_SIGN_IDENTITY to a "Developer ID Application: ..." identity
     # for builds that go to other Macs (./build.sh --sign auto).
     set(EVERSCORE_SIGN_IDENTITY "-" CACHE STRING "codesign identity; - signs ad hoc")
-    add_custom_command(TARGET everscore POST_BUILD
+    add_custom_command(TARGET everscore_bundle POST_BUILD
         COMMAND ${CMAKE_COMMAND} -DBUNDLE=$<TARGET_BUNDLE_DIR:everscore> "-DIDENTITY=${EVERSCORE_SIGN_IDENTITY}"
                 -DENTITLEMENTS=${CMAKE_SOURCE_DIR}/cmake/everscore.entitlements
                 -P ${CMAKE_SOURCE_DIR}/cmake/sign_macos.cmake
@@ -231,7 +235,7 @@ if(APPLE)
         COMMAND xattr -cr "${_stage}"
         COMMAND ditto -c -k --norsrc --noextattr --keepParent "${_stage}" "${_stage}.zip"
         COMMAND ${CMAKE_COMMAND} -E echo "package: ${_stage}.zip"
-        DEPENDS everscore everscore_probe
+        DEPENDS everscore_bundle everscore_probe
         VERBATIM)
 else()
     set(_stage "${EVERSCORE_PACKAGE_DIR}/everscore")
