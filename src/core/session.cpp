@@ -1,5 +1,7 @@
 #include "core/session.hpp"
 
+#include "core/log.hpp"
+
 #include <algorithm>
 #include <cstdio>
 
@@ -49,7 +51,7 @@ bool Session::on_udp(const std::string& payload, const std::string& from_ip, dou
     if (manual_ || send_) return false;
     const auto packet = Json::parse(payload);
     if (!packet || !packet->is_object()) {
-        std::fprintf(stderr, "received invalid JSON packet, ignoring\n");
+        log_line("received invalid JSON packet, ignoring\n");
         return false;
     }
     // Every everscore heard goes in the picker, followed or not.
@@ -63,7 +65,7 @@ bool Session::on_udp(const std::string& payload, const std::string& from_ip, dou
         if (auto_source_.empty() || cur == senders_.end() || now - cur->second.last_seen > kSenderTimeout) {
             if (auto_source_ != from_ip) {
                 auto_source_ = from_ip;
-                std::printf("following sender at %s\n", from_ip.c_str());
+                log_line("following sender at %s\n", from_ip.c_str());
                 list_changed = true;
             }
         }
@@ -73,7 +75,7 @@ bool Session::on_udp(const std::string& payload, const std::string& from_ip, dou
     switch (sequence_.check(from_ip, *packet)) {
         case SequenceFilter::Verdict::Stale: return list_changed;
         case SequenceFilter::Verdict::AcceptNewSession:
-            std::printf("established session with sender at %s\n", from_ip.c_str());
+            log_line("established session with sender at %s\n", from_ip.c_str());
             break;
         case SequenceFilter::Verdict::Accept: break;
     }
@@ -106,7 +108,7 @@ bool Session::tick(double now) {
     bool changed = false;
     for (auto it = subscribers_.begin(); it != subscribers_.end();) {
         if (now - it->second > kSubscriberTimeout) {
-            std::printf("receiver %s stopped asking for direct updates\n", it->first.c_str());
+            log_line("receiver %s stopped asking for direct updates\n", it->first.c_str());
             it = subscribers_.erase(it);
         } else {
             ++it;
@@ -215,7 +217,7 @@ void Session::on_subscribe(const std::string& ip, double now) {
     auto it = subscribers_.find(ip);
     if (it == subscribers_.end()) {
         if (subscribers_.size() >= kMaxSubscribers) return;
-        std::printf("receiver %s asked for direct updates\n", ip.c_str());
+        log_line("receiver %s asked for direct updates\n", ip.c_str());
         subscribers_[ip] = now;
     } else {
         it->second = now;

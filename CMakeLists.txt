@@ -38,6 +38,7 @@ add_library(everscore_core STATIC
     src/core/daktronics.cpp
     src/core/game_packet.cpp
     src/core/json.cpp
+    src/core/log.cpp
     src/core/scoreboard.cpp
     src/core/serial_port_common.cpp
     src/core/session.cpp
@@ -146,19 +147,33 @@ if(APPLE)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NDI_SDK_DIR}/lib/macOS/libndi_licenses.txt" "${EVERSCORE_RESOURCES}/"
             VERBATIM)
     endif()
-    # Resources land after the linker's signature; re-seal the bundle
-    # (ad hoc) so macOS accepts it. A release would sign with a real identity.
-    # Copied files carry Finder metadata and extended attributes, which a
-    # signature can't cover; strip them first.
+    # Resources land after the linker's signature, so the bundle is signed
+    # again once complete (cmake/sign_macos.cmake). Ad hoc by default; set
+    # EVERSCORE_SIGN_IDENTITY to a "Developer ID Application: ..." identity
+    # for builds that go to other Macs (./build.sh --sign auto).
+    set(EVERSCORE_SIGN_IDENTITY "-" CACHE STRING "codesign identity; - signs ad hoc")
     add_custom_command(TARGET everscore POST_BUILD
-        COMMAND find "$<TARGET_BUNDLE_DIR:everscore>" -name .DS_Store -delete
-        COMMAND xattr -cr "$<TARGET_BUNDLE_DIR:everscore>"
-        COMMAND codesign --force --deep --sign - "$<TARGET_BUNDLE_DIR:everscore>"
+        COMMAND ${CMAKE_COMMAND} -DBUNDLE=$<TARGET_BUNDLE_DIR:everscore> "-DIDENTITY=${EVERSCORE_SIGN_IDENTITY}"
+                -DENTITLEMENTS=${CMAKE_SOURCE_DIR}/cmake/everscore.entitlements
+                -P ${CMAKE_SOURCE_DIR}/cmake/sign_macos.cmake
         VERBATIM)
 else()
     enable_language(RC)
     configure_file(cmake/everscore.rc "${CMAKE_BINARY_DIR}/everscore.rc" @ONLY)
     target_sources(everscore PRIVATE "${CMAKE_BINARY_DIR}/everscore.rc")
+    # Authenticode signing, when a certificate is given (./build.sh
+    # --win-cert cert.pfx). Needs osslsigncode on the build machine; the
+    # password comes from EVERSCORE_WIN_CERT_PASSWORD at build time.
+    set(EVERSCORE_WIN_CERT "" CACHE FILEPATH "PKCS#12 code-signing certificate for Windows builds")
+    if(EVERSCORE_WIN_CERT)
+        find_program(OSSLSIGNCODE osslsigncode REQUIRED)
+        foreach(_t everscore everscore_probe)
+            add_custom_command(TARGET ${_t} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -DFILE=$<TARGET_FILE:${_t}> -DCERT=${EVERSCORE_WIN_CERT}
+                        -DTOOL=${OSSLSIGNCODE} -P ${CMAKE_SOURCE_DIR}/cmake/sign_windows.cmake
+                VERBATIM)
+        endforeach()
+    endif()
     add_custom_command(TARGET everscore POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${CMAKE_SOURCE_DIR}/media" "$<TARGET_FILE_DIR:everscore>/media"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/LICENSE" "${CMAKE_SOURCE_DIR}/THIRD_PARTY_NOTICES.md"
@@ -183,3 +198,54 @@ endif()
 # console state. For checking an adapter at the scorer's table.
 add_executable(everscore_probe tools/probe.cpp)
 target_link_libraries(everscore_probe PRIVATE everscore_core)
+if(APPLE)
+    # Signed like the app, so it runs from the distributed package too.
+    add_custom_command(TARGET everscore_probe POST_BUILD
+        COMMAND codesign --force --sign "${EVERSCORE_SIGN_IDENTITY}"
+                $<$<NOT:$<STREQUAL:${EVERSCORE_SIGN_IDENTITY},->>:--options> $<$<NOT:$<STREQUAL:${EVERSCORE_SIGN_IDENTITY},->>:runtime>
+                $<$<NOT:$<STREQUAL:${EVERSCORE_SIGN_IDENTITY},->>:--timestamp>
+                $<TARGET_FILE:everscore_probe>
+        COMMAND_EXPAND_LISTS
+        VERBATIM)
+endif()
+
+# ---------------------------------------------------------------------------
+# Release archives for validation and distribution:
+#   cmake --build <dir> --target package
+# macOS:   everscore-<version>-macos.zip       (everscore.app + tools + checklist)
+# Windows: everscore-<version>-windows-x64.zip (everscore\ folder + checklist)
+# ---------------------------------------------------------------------------
+set(EVERSCORE_PACKAGE_DIR "${CMAKE_BINARY_DIR}/package")
+file(MAKE_DIRECTORY "${EVERSCORE_PACKAGE_DIR}")
+if(APPLE)
+    set(_stage "${EVERSCORE_PACKAGE_DIR}/everscore-${PROJECT_VERSION}-macos")
+    add_custom_target(package
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "${_stage}" "${_stage}.zip"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${_stage}"
+        # ditto keeps the bundle's signature and symlinks intact.
+        COMMAND ditto "$<TARGET_BUNDLE_DIR:everscore>" "${_stage}/everscore.app"
+        COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:everscore_probe>" "${CMAKE_SOURCE_DIR}/tools/clock_timing.py"
+                "${CMAKE_SOURCE_DIR}/docs/VALIDATION.md" "${_stage}/"
+        # No AppleDouble "._" files: drop extended attributes from the copies
+        # and leave resource forks out of the archive.
+        COMMAND xattr -cr "${_stage}"
+        COMMAND ditto -c -k --norsrc --noextattr --keepParent "${_stage}" "${_stage}.zip"
+        COMMAND ${CMAKE_COMMAND} -E echo "package: ${_stage}.zip"
+        DEPENDS everscore everscore_probe
+        VERBATIM)
+else()
+    set(_stage "${EVERSCORE_PACKAGE_DIR}/everscore")
+    set(_zip "${EVERSCORE_PACKAGE_DIR}/everscore-${PROJECT_VERSION}-windows-x64.zip")
+    add_custom_target(package
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "${_stage}" "${_zip}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${_stage}"
+        COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:everscore>" "$<TARGET_FILE:everscore_probe>"
+                "${CMAKE_SOURCE_DIR}/LICENSE" "${CMAKE_SOURCE_DIR}/THIRD_PARTY_NOTICES.md"
+                "${CMAKE_SOURCE_DIR}/docs/VALIDATION.md" "${_stage}/"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/media" "${_stage}/media"
+        COMMAND ${CMAKE_COMMAND} -E tar cf "${_zip}" --format=zip everscore
+        COMMAND ${CMAKE_COMMAND} -E echo "package: ${_zip}"
+        WORKING_DIRECTORY "${EVERSCORE_PACKAGE_DIR}"
+        DEPENDS everscore everscore_probe
+        VERBATIM)
+endif()

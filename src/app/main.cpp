@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/log.hpp"
 #include "app/control_panel.hpp"
 #include "app/dialogs.hpp"
 #include "app/fonts.hpp"
@@ -141,10 +142,24 @@ int main(int argc, char** argv) {
 
     SDL_SetAppMetadata("everscore", "2.0.0", "com.evergreen.everscore");
     if (!SDL_Init(SDL_INIT_VIDEO) || !TTF_Init()) {
-        std::fprintf(stderr, "init: %s\n", SDL_GetError());
+        core::log_line("init: %s\n", SDL_GetError());
         return 1;
     }
     app::keep_awake();
+
+    // The log file sits beside the settings. Screenshot runs don't touch it.
+    if (!opt.screenshot) {
+        char* pref = SDL_GetPrefPath("The Evergreen State College", "everscore");
+        if (pref) {
+            core::log_open(std::string(pref) + "everscore.log");
+            SDL_free(pref);
+        }
+        SDL_SetLogOutputFunction(
+            [](void*, int, SDL_LogPriority, const char* message) { core::log_line("%s", message); }, nullptr);
+    }
+    core::log_line("everscore %s on %s, %d logical cores, %d MB RAM", "2.0.0", SDL_GetPlatform(),
+                   SDL_GetNumLogicalCPUCores(), SDL_GetSystemRAM());
+    if (!core::log_path().empty()) core::log_line("log: %s", core::log_path().c_str());
 
     // ---- Settings ---------------------------------------------------------
     core::AppSettings settings;
@@ -154,7 +169,7 @@ int main(int argc, char** argv) {
     } else {
         bool imported = false;
         settings = core::load_settings(settings_file, &imported);
-        if (imported) std::printf("imported settings from the previous everscore into %s\n", settings_file.c_str());
+        if (imported) core::log_line("imported settings from the previous everscore into %s\n", settings_file.c_str());
     }
     const bool persist = !opt.settings_file && !opt.screenshot;
 
@@ -163,10 +178,10 @@ int main(int argc, char** argv) {
     std::string err;
     if (!opt.screenshot) {
         if (!udp.bind(static_cast<std::uint16_t>(opt.port), &err)) {
-            std::fprintf(stderr, "failed to bind UDP socket on 0.0.0.0:%d: %s\n", opt.port, err.c_str());
+            core::log_line("failed to bind UDP socket on 0.0.0.0:%d: %s\n", opt.port, err.c_str());
             return 1;
         }
-        std::printf("listening for scoreboard data on UDP 0.0.0.0:%d\n", opt.port);
+        core::log_line("listening for scoreboard data on UDP 0.0.0.0:%d\n", opt.port);
     }
     // Multicast alongside broadcast, so everscores on other subnets of the
     // same campus network find each other with no address typed in.
@@ -176,18 +191,18 @@ int main(int argc, char** argv) {
         const std::string ip = core::local_ipv4_address();
         if (ip == multicast_iface) return;
         std::string why;
-        if (!udp.set_multicast_sending(ip, 16, &why)) std::fprintf(stderr, "multicast send setup: %s\n", why.c_str());
+        if (!udp.set_multicast_sending(ip, 16, &why)) core::log_line("multicast send setup: %s\n", why.c_str());
         if (udp.join_group(core::kEverscoreGroup, ip, &why))
-            std::printf("joined multicast group %s on %s\n", core::kEverscoreGroup, ip.c_str());
+            core::log_line("joined multicast group %s on %s\n", core::kEverscoreGroup, ip.c_str());
         else
-            std::fprintf(stderr, "multicast join: %s\n", why.c_str());
+            core::log_line("multicast join: %s\n", why.c_str());
         multicast_iface = ip;
     };
     setup_multicast();
     core::Session session(&settings, [&](const std::string& payload) {
         if (!udp.is_open()) return;
         const auto port = static_cast<std::uint16_t>(opt.port);
-        if (!udp.send_to(opt.host, port, payload)) std::fprintf(stderr, "failed to send UDP packet\n");
+        if (!udp.send_to(opt.host, port, payload)) core::log_line("failed to send UDP packet\n");
         // Receivers on the same subnet get both copies; the sequence filter
         // drops the second.
         udp.send_to(core::kEverscoreGroup, port, payload);
@@ -219,14 +234,33 @@ int main(int argc, char** argv) {
     // the clip has played.
     const std::string root_for_intro = asset_root();
     std::unique_ptr<app::SplashVideo> splash;
-    if (opt.intro && !opt.screenshot) splash = app::SplashVideo::open(root_for_intro + "media/splash.mp4", 1920, 1080);
+    if (opt.intro && !opt.screenshot) {
+        splash = app::SplashVideo::open(root_for_intro + "media/splash.mp4", 1920, 1080);
+        if (splash) core::log_line("intro: decoding splash at %dx%d", splash->width(), splash->height());
+        else core::log_line("intro: could not decode media/splash.mp4; skipping the intro");
+    }
     const float initial_width = splash ? kBugWidth : kWindowWidth;
     if (!SDL_CreateWindowAndRenderer("everscore", static_cast<int>(initial_width), static_cast<int>(kWindowHeight),
                                      flags, &window, &renderer)) {
-        std::fprintf(stderr, "window: %s\n", SDL_GetError());
+        core::log_line("window: %s\n", SDL_GetError());
         return 1;
     }
     SDL_SetRenderVSync(renderer, 1);
+    {
+        int pw = 0, ph = 0;
+        SDL_GetRenderOutputSize(renderer, &pw, &ph);
+        core::log_line("renderer: %s, output %dx%d, display scale %.2f, video driver %s", SDL_GetRendererName(renderer),
+                       pw, ph, SDL_GetWindowDisplayScale(window), SDL_GetCurrentVideoDriver());
+        int count = 0;
+        SDL_DisplayID* displays = SDL_GetDisplays(&count);
+        for (int i = 0; i < count; ++i) {
+            SDL_Rect b{};
+            SDL_GetDisplayBounds(displays[i], &b);
+            core::log_line("display %d: %s %dx%d at %d,%d%s", i, SDL_GetDisplayName(displays[i]), b.w, b.h, b.x, b.y,
+                           displays[i] == SDL_GetPrimaryDisplay() ? " (primary)" : "");
+        }
+        SDL_free(displays);
+    }
 
     const std::string root = asset_root();
     auto fonts = std::make_unique<app::FontLibrary>(root);
@@ -275,6 +309,14 @@ int main(int argc, char** argv) {
 
     app::ControlPanel::Status status;
     status.local_ip = core::local_ipv4_address();
+    core::log_line("assets: %s", root.c_str());
+    core::log_line("fonts: body %s; this computer is %s at %s", fonts->body_family().c_str(), core::host_name().c_str(),
+                   status.local_ip.c_str());
+    core::log_line("settings: %s, sport %s, %zu preset(s), source IP %s", settings_file.c_str(),
+                   core::sport_key(settings.sport), settings.presets.size(),
+                   settings.source_ip.empty() ? "(auto)" : settings.source_ip.c_str());
+    core::log_line("mode at start: %s + %s", session.manual() ? "manual" : "automatic",
+                   session.sending() ? "send" : "listen");
 
     auto draw = [&](float scale) {
         SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
@@ -295,7 +337,7 @@ int main(int argc, char** argv) {
         draw(opt.shot_scale);
         SDL_Surface* s = SDL_RenderReadPixels(renderer, nullptr);
         const bool ok = s && IMG_SavePNG(s, opt.screenshot);
-        std::printf("screenshot %s: %s\n", ok ? "written" : "failed", opt.screenshot);
+        core::log_line("screenshot %s: %s\n", ok ? "written" : "failed", opt.screenshot);
         if (s) SDL_DestroySurface(s);
         SDL_SetRenderTarget(renderer, nullptr);
         SDL_DestroyTexture(target);
@@ -363,7 +405,7 @@ int main(int argc, char** argv) {
         SDL_free(displays);
         if (!SDL_CreateWindowAndRenderer("Projection", 960, 540, SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE,
                                          &proj.window, &proj.renderer)) {
-            std::fprintf(stderr, "projection window: %s\n", SDL_GetError());
+            core::log_line("projection window: %s\n", SDL_GetError());
             proj = {};
             return;
         }
@@ -392,7 +434,7 @@ int main(int argc, char** argv) {
 
     // NDI: the score bug rendered offscreen at 1920x1080, 30 times a second.
     app::NdiSender ndi;
-    std::printf("NDI support available: %s\n", ndi.available() ? ndi.library_path().c_str() : "no");
+    core::log_line("NDI support available: %s\n", ndi.available() ? ndi.library_path().c_str() : "no");
     SDL_Texture* ndi_target = nullptr;
     double next_ndi = 0;
     auto ndi_frame = [&] {
@@ -652,6 +694,7 @@ int main(int argc, char** argv) {
     }
 
     if (persist) save_settings(settings_file, settings);
+    core::log_line("quitting");
     ndi.stop();
     if (ndi_target) SDL_DestroyTexture(ndi_target);
     close_projection();

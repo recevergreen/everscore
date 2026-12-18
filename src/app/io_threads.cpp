@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdio>
 
+#include "core/log.hpp"
 #include "core/serial_port.hpp"
 
 namespace es::app {
@@ -59,17 +60,33 @@ bool IoThreads::wait_or_stop(int ms) {
 }
 
 void IoThreads::serial_loop() {
+    std::string last_ports;
     while (!stop_) {
-        const std::string device = core::find_prolific_port();
+        // Log the ports whenever they change, so a log from a machine where
+        // the adapter isn't found shows what was there instead.
+        std::string device;
+        std::string ports;
+        for (const core::SerialPortInfo& p : core::list_serial_ports()) {
+            char ids[16];
+            std::snprintf(ids, sizeof ids, "%04x:%04x", p.vendor_id, p.product_id);
+            ports += "\n    " + p.device + "  " + ids + "  " + p.manufacturer + " / " + p.description +
+                     (core::is_prolific(p) ? "  <- Prolific" : "");
+            if (device.empty() && core::is_prolific(p)) device = p.device;
+        }
+        if (ports != last_ports) {
+            core::log_line("serial ports:%s", ports.empty() ? " none" : ports.c_str());
+            if (device.empty()) core::log_line("no Prolific adapter found; checking every 2 s");
+            last_ports = ports;
+        }
         if (device.empty()) {
             if (wait_or_stop(2000)) break;
             continue;
         }
-        std::printf("opening scoreboard serial port %s\n", device.c_str());
+        core::log_line("opening scoreboard serial port %s\n", device.c_str());
         core::SerialPort port;
         std::string err;
         if (!port.open(device, 19200, &err)) {
-            std::printf("serial port %s failed: %s; retrying in 2 s\n", device.c_str(), err.c_str());
+            core::log_line("serial port %s failed: %s; retrying in 2 s\n", device.c_str(), err.c_str());
             if (wait_or_stop(2000)) break;
             continue;
         }
@@ -81,17 +98,43 @@ void IoThreads::serial_loop() {
         core::FrameAssembler frames;
         core::BasketballState state;
         std::uint8_t buf[512];
+        // Whether the console is actually talking: an open port with nothing
+        // on it looks the same as a working one from the outside.
+        using clock = std::chrono::steady_clock;
+        auto last_data = clock::now();
+        long messages = 0, rejected = 0;
+        bool quiet_logged = false;
         while (!stop_) {
             const long n = port.read(buf, sizeof buf, 250);
             if (n < 0) {
-                std::printf("serial port %s disconnected; retrying in 2 s\n", device.c_str());
+                core::log_line("serial port %s disconnected after %ld messages; retrying in 2 s", device.c_str(),
+                               messages);
                 break;
+            }
+            if (n == 0) {
+                if (!quiet_logged && clock::now() - last_data > std::chrono::seconds(10)) {
+                    core::log_line("no data from the console on %s for 10 s (is it on, and in basketball mode?)",
+                                   device.c_str());
+                    quiet_logged = true;
+                }
+                continue;
+            }
+            last_data = clock::now();
+            if (quiet_logged) {
+                core::log_line("console data resumed on %s", device.c_str());
+                quiet_logged = false;
             }
             for (long i = 0; i < n; ++i) {
                 if (!frames.feed(buf[i])) continue;
                 if (auto msg = core::parse_rtd(frames.message())) {
+                    if (messages++ == 0)
+                        core::log_line("receiving console data on %s (first message: %zu bytes at buffer %d)",
+                                       device.c_str(), msg->text.size(), msg->start);
                     core::apply_basketball(*msg, state);
                     push(SerialUpdate{state});
+                } else if (rejected++ == 0) {
+                    core::log_line("console sent a message that doesn't parse (%zu bytes); wrong console mode?",
+                                   frames.message().size());
                 }
             }
         }
@@ -110,7 +153,7 @@ void IoThreads::udp_loop() {
         std::string from;
         const long n = udp_->receive(buf, sizeof buf, &from, 250);
         if (n < 0) {
-            if (!stop_) std::printf("UDP socket error in receive loop\n");
+            if (!stop_) core::log_line("UDP socket error in receive loop\n");
             return;
         }
         if (n > 0) push(UdpPacket{std::string(buf, static_cast<std::size_t>(n)), from});

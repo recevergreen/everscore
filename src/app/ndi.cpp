@@ -1,3 +1,4 @@
+#include "core/log.hpp"
 #include "app/ndi.hpp"
 
 #include <SDL3/SDL.h>
@@ -109,14 +110,14 @@ bool NdiSender::start() {
     NdiSendCreate create{"Everscore", nullptr, false, false};
     instance_ = send_create_(&create);
     if (!instance_) {
-        std::fprintf(stderr, "NDI: failed to start sender\n");
+        core::log_line("NDI: failed to start sender\n");
         return false;
     }
     stop_ = false;
     has_pending_ = false;
     error_logged_ = false;
     thread_ = std::thread([this] { worker(); });
-    std::printf("NDI: streaming as 'Everscore'\n");
+    core::log_line("NDI: streaming as 'Everscore'\n");
     return true;
 }
 
@@ -130,7 +131,7 @@ void NdiSender::stop() {
     if (thread_.joinable()) thread_.join();
     send_destroy_(instance_);
     instance_ = nullptr;
-    std::printf("NDI: streaming stopped\n");
+    core::log_line("NDI: streaming stopped\n");
 }
 
 void NdiSender::send(const std::uint8_t* pixels, int pitch) {

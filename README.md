@@ -15,22 +15,24 @@ Releases do not have any required packages, but to edit the source code yourself
 
 # Native build (C++ / SDL3)
 
-The C++ port lives alongside the Python app (`src/`, `tests/`, `vendor/`, `cmake/`). It needs CMake 3.24+, Ninja and a C++20 compiler; Windows builds are cross-compiled from macOS with [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (expected at `~/Code/llvm-mingw`, or set `LLVM_MINGW`).
+The C++ port lives alongside the Python app (`src/`, `tests/`, `vendor/`, `cmake/`). It needs CMake 3.24+, Ninja and Xcode's command line tools; Windows builds are cross-compiled from macOS with [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (expected at `~/Code/llvm-mingw`, or set `LLVM_MINGW`).
 
 ```sh
-vendor/build_deps.sh macos            # once: SDL3, SDL3_image, FreeType, HarfBuzz, SDL3_ttf (static)
-cmake -S . -B out-rel -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build out-rel                 # -> out-rel/everscore.app
+./build.sh                          # macOS: deps (first time), build, tests, ad hoc signature
+./build.sh windows                  # Windows x64
+./build.sh all --package            # both, plus release .zips in out-rel/package and out-win/package
 
-vendor/build_deps.sh windows-x64
-cmake -S . -B out-win -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/llvm-mingw.cmake -DCMAKE_BUILD_TYPE=Release
-cmake --build out-win                 # -> out-win/everscore.exe + media/
+./build.sh --sign auto --package    # macOS signed with the keychain's Developer ID
+./build.sh --sign auto --notarize everscore   # ...and notarized by Apple, ticket stapled
+./build.sh windows --win-cert cert.pfx         # Windows Authenticode (osslsigncode; EVERSCORE_WIN_CERT_PASSWORD)
 
-ctest --test-dir out-rel              # headless tests (protocol, packets, settings, session)
+./cleanup.sh                        # remove PyInstaller and native build output (--all: dependencies too)
 ```
 
-The build directories are `out*/` because PyInstaller uses `build/` and `dist/`.
+Notarizing needs a one-time keychain profile: `xcrun notarytool store-credentials everscore --apple-id <apple id> --team-id <team id>` (with an app-specific password). The build directories are `out*/` because PyInstaller uses `build/` and `dist/`. Both apps use the same icon (`icon.icns`, `icon.ico`).
 
+- **Validating a build** on another Mac or a Windows PC: `docs/VALIDATION.md` (also inside each package).
+- **Logs**: each run writes `everscore.log` beside its settings (macOS `~/Library/Application Support/The Evergreen State College/everscore/`, Windows `%APPDATA%\The Evergreen State College\everscore\`).
 - **NDI**: the runtime is loaded at run time. On macOS the build copies `libndi.dylib` into the app when the NDI SDK for Apple is installed. On Windows, install the NDI Runtime (or put `Processing.NDI.Lib.x64.dll` next to `everscore.exe`); without it the NDI button is disabled.
-- **Hardware check**: `everscore_probe` lists serial ports; `everscore_probe auto --record game.bin` reads the console and records raw bytes; `everscore_probe --replay game.bin` replays a recording.
-- **Screenshots**: `everscore --screenshot out.png [--manual] [--send] [--settings-page] [--settings s.json] [--state g.json]` renders one frame offscreen.
+- **Console check**: `everscore_probe` lists serial ports; `everscore_probe auto --clock --record game.esr` shows how evenly the console sends the clock and records it; `everscore_probe --replay game.esr --clock` replays a recording.
+- **Screenshots**: `everscore --screenshot out.png [--manual] [--send] [--settings-page] [--settings s.json] [--state g.json] [--packets p.txt] [--click x,y]` renders one frame offscreen.
