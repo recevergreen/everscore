@@ -229,23 +229,29 @@ int main(int argc, char** argv) {
     // ---- Window -------------------------------------------------------------
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
-    const SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY | (opt.screenshot ? SDL_WINDOW_HIDDEN : 0);
+    const SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
     // The intro opens the window at the score bug's width and widens it once
     // the clip has played.
-    const std::string root_for_intro = asset_root();
-    std::unique_ptr<app::SplashVideo> splash;
-    if (opt.intro && !opt.screenshot) {
-        splash = app::SplashVideo::open(root_for_intro + "media/splash.mp4", 1920, 1080);
-        if (splash) core::log_line("intro: decoding splash at %dx%d", splash->width(), splash->height());
-        else core::log_line("intro: could not decode media/splash.mp4; skipping the intro");
-    }
-    const float initial_width = splash ? kBugWidth : kWindowWidth;
+    // The window starts hidden: whether it opens narrow depends on the intro,
+    // which needs the renderer to set up.
+    const bool want_intro = opt.intro && !opt.screenshot;
+    const float initial_width = want_intro ? kBugWidth : kWindowWidth;
     if (!SDL_CreateWindowAndRenderer("everscore", static_cast<int>(initial_width), static_cast<int>(kWindowHeight),
                                      flags, &window, &renderer)) {
         core::log_line("window: %s\n", SDL_GetError());
         return 1;
     }
     SDL_SetRenderVSync(renderer, 1);
+    std::unique_ptr<app::SplashVideo> splash;
+    if (want_intro) {
+        splash = app::SplashVideo::open(asset_root() + "media/splash.mp4", renderer, 1920, 1080);
+        if (splash)
+            core::log_line("intro: %dx%d, %s", splash->width(), splash->height(), splash->method());
+        else
+            core::log_line("intro: could not decode media/splash.mp4; skipping the intro");
+        if (!splash) SDL_SetWindowSize(window, static_cast<int>(kWindowWidth), static_cast<int>(kWindowHeight));
+    }
+    if (!opt.screenshot) SDL_ShowWindow(window);
     {
         int pw = 0, ph = 0;
         SDL_GetRenderOutputSize(renderer, &pw, &ph);
@@ -462,13 +468,13 @@ int main(int argc, char** argv) {
     // ---- Intro -----------------------------------------------------------------
     enum class Phase { Splash, Reveal, Normal };
     Phase phase = splash ? Phase::Splash : Phase::Normal;
-    SDL_Texture* splash_tex = nullptr;
     double splash_start = 0, next_splash_frame = 0, reveal_start = 0;
     int reveal_x0 = 0, reveal_y0 = 0;
     bool splash_has_frame = false;
     auto advance_splash = [&](double t) {
         if (splash_start == 0) splash_start = t;
-        // Decode up to the frame due now; the clip is 30 fps and short.
+        // Decode up to the frame due now; the clip is 30 fps and short. The
+        // decoder hands back a texture ready to draw (on the GPU where it can).
         while (t - splash_start >= next_splash_frame) {
             if (!splash->next()) {
                 splash.reset();
@@ -477,28 +483,22 @@ int main(int argc, char** argv) {
                 SDL_GetWindowPosition(window, &reveal_x0, &reveal_y0);
                 return;
             }
-            if (!splash_tex)
-                splash_tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
-                                               splash->width(), splash->height());
-            if (splash_tex) {
-                SDL_SetTextureScaleMode(splash_tex, SDL_SCALEMODE_LINEAR);
-                SDL_UpdateTexture(splash_tex, nullptr, splash->pixels(), splash->pitch());
-                splash_has_frame = true;
-            }
+            splash_has_frame = splash->texture() != nullptr;
             next_splash_frame = splash->pts() + 1.0 / 30.0;
         }
     };
     auto draw_splash = [&] {
         SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
         SDL_RenderClear(renderer);
-        if (splash_tex && splash_has_frame) {
+        if (splash && splash_has_frame) {
+            SDL_Texture* tex = splash->texture();
             int w = 0, h = 0;
             SDL_GetRenderOutputSize(renderer, &w, &h);
             float tw = 0, th = 0;
-            SDL_GetTextureSize(splash_tex, &tw, &th);
+            SDL_GetTextureSize(tex, &tw, &th);
             const float s = std::min(static_cast<float>(w) / tw, static_cast<float>(h) / th);
             const SDL_FRect d{(static_cast<float>(w) - tw * s) / 2, (static_cast<float>(h) - th * s) / 2, tw * s, th * s};
-            SDL_RenderTexture(renderer, splash_tex, nullptr, &d);
+            SDL_RenderTexture(renderer, tex, nullptr, &d);
         }
         SDL_RenderPresent(renderer);
     };
@@ -631,8 +631,6 @@ int main(int argc, char** argv) {
             SDL_SetWindowPosition(window, reveal_x0 - static_cast<int>(std::lround(202 * e)), reveal_y0);
             if (k >= 1.0f) {
                 phase = Phase::Normal;
-                if (splash_tex) SDL_DestroyTexture(splash_tex);
-                splash_tex = nullptr;
             }
             dirty = true;
         }
